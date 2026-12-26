@@ -274,7 +274,7 @@ Despite passing CPU shadow unit tests (`test-spec-v2-tree` `8/8`, `test-spec-k-c
 
 ## License & Attribution
 
-- Upstream target model [`google/gemma-4-26B-A4B-it`](https://huggingface.co/google/gemma-4-26B-A4B-it) and Gemma 4 drafter derivatives are governed by Google's Gemma 4 release terms (`https://ai.google.dev/gemma/docs/gemma_4_license`, Apache 2.0) and applicable Gemma terms (`https://ai.google.dev/gemma/terms`).
+- Upstream target model [`google/gemma-4-26B-A4B-it`](https://huggingface.co/google/gemma-4-26B-A4B-it) and Gemma 4 drafter derivatives are governed by Google's **Gemma Terms of Use** (`https://ai.google.dev/gemma/terms`) and Gemma 4 release terms (`https://ai.google.dev/gemma/docs/gemma_4_license`, Apache 2.0).
 - Upstream target model [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B) and Qwen4 drafter derivatives are licensed under **Apache 2.0**.
 - Upstream teacher [`datalab-to/chandra-ocr-2`](https://huggingface.co/datalab-to/chandra-ocr-2) is governed by Datalab's **AI Pubs Open RAIL-M (Modified)** license.
 - Warm-start drafter [`FSCCS/Qwen3.5-4B-MMFlash`](https://huggingface.co/FSCCS/Qwen3.5-4B-MMFlash) is licensed under **Apache 2.0**.

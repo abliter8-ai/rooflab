@@ -91,7 +91,6 @@ def build_svg() -> str:
     l0_priv_bw = pv.get("L0_private_32KB_per_CU_gbps", l0_bw)
     sa_l1_256k_bw = next((p["gbps"] for p in ga["sweep_cached"] if abs(p["ws_kb"] - 256.0) < 1.0), pv.get("SA_L1_256KB_peak_gbps", 0.0))
     gl2_bw = pv["GL2_2MB_peak_gbps"]
-    gl2_2m_pt = next((p["gbps"] for p in ga["sweep_cached"] if abs(p["ws_mb"] - 2.0) < 0.05), gl2_bw)
     mall_bw = pv["MALL_32MB_peak_gbps"]
     mall_32m_pt = next((p["gbps"] for p in ga["sweep_cached"] if abs(p["ws_mb"] - 32.0) < 0.1), 839.45)
     mall_40m_pt = next((p["gbps"] for p in ga["sweep_cached"] if abs(p["ws_mb"] - 40.0) < 0.1), 225.62)
@@ -218,7 +217,7 @@ def build_svg() -> str:
     svg.append('<rect x="1142" y="134" width="166" height="74" rx="5" fill="#EFF6FF" stroke="#0072B2" stroke-width="1.4"/>')
     svg.append('<text x="1150" y="152" class="box-hdr" style="fill:#0072B2;font-size:11.4px;">GL2 Shared (2 MiB)</text>')
     svg.append(f'<text x="1150" y="171" class="num-blue">{gl2_bw:,.0f} GB/s (1-2M)</text>')
-    svg.append(f'<text x="1150" y="190" class="small">Separate L0 | 64K LDS/CU</text>')
+    svg.append('<text x="1150" y="190" class="small">Separate L0 | 64K LDS/CU</text>')
 
     # 32 MiB MALL Infinity Cache (pure hardware cache properties)
     svg.append('<rect x="942" y="218" width="366" height="96" rx="5" fill="#F0FDF4" stroke="#009E73" stroke-width="1.6"/>')
