@@ -458,23 +458,38 @@ def analyze_plackett_burman(
     When ``all_off_us`` and ``all_on_us`` are provided, runs the mandatory additivity
     cross-check comparing ``sum(main_effects_us)`` against ``(all_on_us - all_off_us)``.
     """
-    runs = design["runs"]
-    names: list[str] = list(design["factor_names"])
+    if not isinstance(design, dict):
+        raise ValueError("design must be a JSON object produced by generate_plackett_burman_design")
+    runs = design.get("runs")
+    raw_names = design.get("factor_names")
+    if not isinstance(runs, list) or not runs:
+        raise ValueError("design['runs'] must be a non-empty list")
+    if not isinstance(raw_names, list) or not raw_names:
+        raise ValueError("design['factor_names'] must be a non-empty list")
+    names: list[str] = [str(nm) for nm in raw_names]
     n = len(runs)
+    for idx, row in enumerate(runs):
+        if not isinstance(row, dict) or not isinstance(row.get("signs"), list) or len(row["signs"]) < len(names):
+            raise ValueError(f"design['runs'][{idx}] must contain a 'signs' list of length >= {len(names)}")
     if len(latency_us_per_token) != n:
         raise ValueError("latency_us_per_token length must match design n_runs")
     y = [float(v) for v in latency_us_per_token]
     if any((not math.isfinite(v)) or v <= 0.0 for v in y):
         raise ValueError("All latency_us_per_token values must be finite and > 0")
+    if not math.isfinite(float(interaction_warn_pct)) or float(interaction_warn_pct) < 0.0:
+        raise ValueError("interaction_warn_pct must be finite and >= 0")
 
     grand_mean = sum(y) / float(n)
-    half_n = n / 2.0
     effects: list[dict[str, Any]] = []
     # Main effect of switching factor j from OFF (-1) to ON (+1) in us/token
     y_hat = [grand_mean] * n
     for j, name in enumerate(names):
-        s_on = sum(y[i] for i in range(n) if runs[i]["signs"][j] > 0) / half_n
-        s_off = sum(y[i] for i in range(n) if runs[i]["signs"][j] < 0) / half_n
+        on_vals = [y[i] for i in range(n) if runs[i]["signs"][j] > 0]
+        off_vals = [y[i] for i in range(n) if runs[i]["signs"][j] < 0]
+        if not on_vals or not off_vals:
+            raise ValueError(f"Factor {name!r} must have both +1 and -1 runs in design")
+        s_on = sum(on_vals) / float(len(on_vals))
+        s_off = sum(off_vals) / float(len(off_vals))
         eff = s_on - s_off  # negative = speedup (latency drop)
         for i in range(n):
             y_hat[i] += 0.5 * eff * runs[i]["signs"][j]

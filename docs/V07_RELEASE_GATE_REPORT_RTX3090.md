@@ -40,6 +40,8 @@ Frozen evaluation suite SHA-256 hashes:
 
 **Mechanism:** On a 128-expert Sparse MoE (`Gemma-4-26B-A4B`), changing only the micro-batch tiling (`-ub 512` vs `-ub 256`) inside unmodified upstream `llama.cpp` alters FP16/F32 reduction order enough to flip boundary top-8 MoE routing decisions on ~9% of tokens (`Mean KLD = 0.0804`). Both `Patched-OFF` (`0.0777`) and `Patched-ON` (`0.0814`, `Same Top-1 = 91.28% > 90.78%`) sit cleanly inside this unmodified Stock-vs-Stock noise floor (`Delta KLD = +0.0010 +/- 0.0114`, `z = 0.08`).
 
+*Note on `PPL(Q) / PPL(base)`:* On the identical `Stock (-ub 512)` self-repeat, `test_ppl = 39.6739` matches `stock_base = 39.6739` exactly (`Mean KLD = 0.000000`, `Same Top-1 = 100.000%`), whereas upstream `llama-perplexity --kl-divergence` prints `base_ppl = 37.4039` (producing a constant `1.0607` ratio offset even on self-repeat); position-matched `Mean KLD` and `Same Top-1` are the primary divergence metrics.
+
 ### 2B. Teacher-Forced Small-Batch Decode / Verify Logits (`63` steps, Top-20 Logprobs)
 
 | Comparison | Top-1 Agreement | Mean KLD | Max KLD | Max |Delta logprob| |

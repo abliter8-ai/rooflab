@@ -2492,6 +2492,8 @@ def decompose_spec_throughput(
     count across hundreds of prompts without stopwatch timing). Predicts tps = 1000 * tau / t_step_ms
     with per-domain 95% confidence intervals (Kalibera & Jones hierarchical variance principle).
     """
+    if not math.isfinite(float(alpha)) or not (0.0 < float(alpha) < 1.0):
+        raise ValueError("alpha must be finite and strictly in (0, 1)")
     steps = _as_finite_float_list(step_times_ms, "step_times_ms", min_len=1, strictly_positive=True)
     taus = _as_finite_float_list(
         accepted_tokens_per_step, "accepted_tokens_per_step", min_len=2, strictly_positive=True
@@ -2553,8 +2555,11 @@ def validate_spec_decomposition(
     """Validate decomposed speculative throughput prediction against a live measured run."""
     pred = float(predicted_tps)
     meas = float(measured_tps)
+    max_err = float(max_rel_err_pct)
     if not (math.isfinite(pred) and math.isfinite(meas) and pred > 0.0 and meas > 0.0):
         raise ValueError("predicted_tps and measured_tps must be finite and > 0")
+    if not math.isfinite(max_err) or max_err < 0.0:
+        raise ValueError("max_rel_err_pct must be finite and >= 0")
     rel_err_pct = abs(pred - meas) / meas * 100.0
     return {
         "predicted_tps": round(pred, 2),
@@ -2601,6 +2606,8 @@ def paired_non_inferiority_test(
     margin = float(margin_pp)
     if not math.isfinite(margin) or margin <= 0.0:
         raise ValueError("margin_pp must be finite and > 0")
+    if not math.isfinite(float(alpha)) or not (0.0 < float(alpha) < 1.0):
+        raise ValueError("alpha must be finite and strictly in (0, 1)")
 
     diff = (c - b) / float(n)
     var_d = max(0.0, ((b + c) / float(n)) - (diff * diff))

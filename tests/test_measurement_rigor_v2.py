@@ -520,6 +520,23 @@ class TestMeasurementRigorV2(unittest.TestCase):
         prof, _ = _profile_from_detected_host(host)
         self.assertEqual(prof.gpu_vram_mib, 512 + 65536)
 
+    # --- Security & boundary input validation abuse cases ---
+    def test_boundary_input_validation_rejects_malformed_design_and_alpha(self) -> None:
+        with self.assertRaises(ValueError):
+            analyze_plackett_burman({"runs": [], "factor_names": ["p0"]}, [])
+        with self.assertRaises(ValueError):
+            analyze_plackett_burman({"runs": [{"signs": [1]}], "factor_names": ["p0", "p1"]}, [100.0])
+        with self.assertRaises(ValueError):
+            analyze_plackett_burman({"runs": [{"signs": [1]}, {"signs": [1]}], "factor_names": ["p0"]}, [100.0, 100.0])
+        with self.assertRaises(ValueError):
+            paired_non_inferiority_test(n_total=100, n_stock_only=0, n_cand_only=0, alpha=0.0)
+        with self.assertRaises(ValueError):
+            paired_non_inferiority_test(n_total=100, n_stock_only=0, n_cand_only=0, alpha=1.2)
+        with self.assertRaises(ValueError):
+            decompose_spec_throughput([10.0], [3.0, 3.1], alpha=1.0)
+        with self.assertRaises(ValueError):
+            validate_spec_decomposition(300.0, 300.0, max_rel_err_pct=-1.0)
+
 
 if __name__ == "__main__":
     unittest.main()
