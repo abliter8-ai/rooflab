@@ -4,10 +4,10 @@
 
 # rooflab
 
-[![PyPI](https://img.shields.io/pypi/v/rooflab?style=flat-square)](https://pypi.org/project/rooflab/)
+[![PyPI: v0.7.0](assets/badges/pypi.svg)](https://pypi.org/project/rooflab/)
 [![CI](https://github.com/scientist42-lab/rooflab/actions/workflows/ci.yml/badge.svg)](https://github.com/scientist42-lab/rooflab/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/scientist42-lab/rooflab?style=flat-square)](https://github.com/scientist42-lab/rooflab/releases/latest)
-[![License: MIT](https://img.shields.io/badge/License-MIT-slate?style=flat-square)](LICENSE)
+[![Release: v0.7.0](assets/badges/release.svg)](https://github.com/scientist42-lab/rooflab/releases/latest)
+[![License: MIT](assets/badges/license.svg)](LICENSE)
 
 Find out in 5 seconds if your GPU is leaving 20-50% of its local LLM inference speed on the table (NVIDIA P2 clock clamps, PCIe downgrades, host swap, AMD TTM caps, Apple wired memory limits), and measure exact hardware rooflines, `J/tok` energy, and counterbalanced A/B speedups with zero third-party dependencies.
 
@@ -38,20 +38,24 @@ Works across `llama.cpp`, `vLLM`, `SGLang`, `Ollama`, `MLX`, and any OpenAI-comp
 pip install rooflab
 # or run without installing: uvx rooflab doctor
 
-# 1. Any GPU/CPU workload: scan OS and hardware traps (P2 clamp, PCIe, ReBAR, AMD TTM, swap)
+# 1. Any GPU/CPU workload: scan OS/hardware traps (P2, PCIe, ReBAR, TTM, swap)
 rooflab doctor
 
-# 2. Any GPU/CPU workload: probe host silicon and run counterbalanced A/B statistics
+# 2. Probe host silicon and run counterbalanced A/B statistics
 rooflab probe --detect-only
-rooflab stats ab --off 100.1,99.8,100.4,100.0,99.9,100.2 --on 114.2,113.8,114.5,114.1,113.9,114.3 --orders AB,BA,AB,BA,AB,BA --md
+rooflab stats ab \
+  --off 100.1,99.8,100.4,100.0,99.9,100.2 \
+  --on 114.2,113.8,114.5,114.1,113.9,114.3 \
+  --orders AB,BA,AB,BA,AB,BA --md
 
-# 3. Any inference engine (llama.cpp, vLLM, SGLang, Ollama, MLX): fit, API benchmark, and shareable proof card
+# 3. Any engine (llama.cpp, vLLM, SGLang, Ollama, MLX): fit, bench & proof card
 rooflab fit --profile auto
 rooflab fit --hf hf://Qwen/Qwen3-32B --profile rtx3090 --engine vllm
-rooflab bench-api --url http://127.0.0.1:8000/v1 --concurrency 1,2,4 --cache-mode cold --out api_run.json
+rooflab bench-api --url http://127.0.0.1:8000/v1 \
+  --concurrency 1,2,4 --cache-mode cold --out api_run.json
 rooflab card api_run.json --md --out scorecard.md
 
-# 4. Local GGUF inspection (<0.1s, 0 MiB VRAM) and realtime physical limits view (--web for browser UI)
+# 4. Local GGUF inspection (<0.1s, 0 MiB VRAM) & realtime limits (--web UI)
 rooflab cmd /path/to/model.gguf
 rooflab live --demo --once
 ```
@@ -96,15 +100,18 @@ docker run --rm --gpus all -p 8080:8080 --ulimit memlock=-1 \
 **Option B -- Prebuilt Linux Binary Tarball:**
 
 ```bash
-curl -fsSL -O https://github.com/scientist42-lab/rooflab/releases/download/v0.6.2/rooflab-llamacpp-v0.6.2-linux-x86_64-cuda-sm80-120.tar.gz
-tar -xzf rooflab-llamacpp-v0.6.2-linux-x86_64-cuda-sm80-120.tar.gz && cd rooflab-llamacpp-v0.6.2-linux-x86_64-cuda-sm80-120
+TARBALL="rooflab-llamacpp-v0.6.2-linux-x86_64-cuda-sm80-120.tar.gz"
+curl -fsSL -O \
+  "https://github.com/scientist42-lab/rooflab/releases/download/v0.6.2/$TARBALL"
+tar -xzf "$TARBALL" && cd "${TARBALL%.tar.gz}"
 rooflab run --recipe gemma4-26b-24gb /path/to/model.gguf --bin ./llama-server --exec
 ```
 
 Build from source instead:
 
 ```bash
-git clone https://github.com/ggml-org/llama.cpp && git -C llama.cpp checkout e300919cc704ddde3a8a8346a8714f57eeeee71b
+git clone https://github.com/ggml-org/llama.cpp
+git -C llama.cpp checkout e300919cc704ddde3a8a8346a8714f57eeeee71b
 bash scripts/apply_patches.sh ./llama.cpp
 bash scripts/build_cuda.sh ./llama.cpp
 ```
