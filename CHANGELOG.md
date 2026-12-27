@@ -10,6 +10,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.6.6] - 2026-12-27
+
+### Added
+- **Cross-Engine Fair Referee (`rooflab shootout`, zero-NumPy stdlib):** Counterbalanced `AB/BA` multi-context benchmark (`--arm name=url`, `--contexts 1024,16384,65536`, `--pairs 6`) across any OpenAI-compatible servers (`llama-server`, `ninfer-all`, `Strata`, `Gufo`, `vLLM`, `SGLang`, `Ollama`) recording `tok/s`, paired `p_perm`, `TTFT p50`, `J/tok`, `Peak VRAM`, `VmSwap`, and greedy output parity (`EXACT` / `CER`), disqualifying lossy or swapping arms and writing JSON receipt + Markdown table + zero-dependency SVG chart.
+- **Pre-Upload GGUF Drafter Gate (`rooflab drafter-audit`, zero-NumPy stdlib, `0 MiB` VRAM):** Validates `draft.context_length >= target.context_length` (plus optional HF `config.json`), standalone vs sidecar `d2t` row alignment (`65536` vs `65024 + 512`), tokenizer/vocab parity, SHA-256, and README release hygiene before Hugging Face uploads.
+- **Silent FlashAttention Fallback & AMD UMA Sysctl Diagnostics (`rooflab doctor --check-cmd`):** Screens `llama-server`/`llama-bench` commands for missing `-fa on` with quantized KV, mixed `-ctk != -ctv`, sparse/QSA `q8_0` KV dense-fallback traps on ROCm/UMA, and buffered `-lm none` on large AMD UMA hosts; adds `-lm dio` Direct I/O recognition and Linux `amd_uma_vm_sysctl` (`vm.swappiness`, `vm.watermark_boost_factor`) freeze-prevention checks.
+
+### Fixed
+- **Pure-Python Release CI Hygiene (`.github/workflows/docker-cuda.yml`):** Gracefully skips the GHCR CUDA image build with a workflow notice when a GitHub Release tag carries no portable CUDA tarball asset.
+- **Strix Halo (`gfx1151`) Layer-0 Probe & Architecture Artifacts:** Fixed 5 Layer-0 probe/diagram artifacts and re-measured live on `gfx1151`; updated `docs/DRAFTERS.md` and `README.md` with verified `Gemma-4-26B bal65k`, `Qwen4-35B full256`, and `Chandra-OCR-2 v4` Hugging Face drafters.
+
 ## [0.6.5] - 2026-12-26
 
 ### Added
