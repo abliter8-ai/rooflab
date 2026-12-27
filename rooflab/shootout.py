@@ -18,6 +18,7 @@ Benchmarks two or more OpenAI-compatible inference endpoints (`llama-server`,
 
 from __future__ import annotations
 
+from collections.abc import Callable, Mapping, Sequence
 import hashlib
 import json
 import math
@@ -25,7 +26,7 @@ import re
 import statistics
 import time
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any
 
 from .api_bench import run_api_bench
 from .engine_compare import _compute_char_error_rate

@@ -210,6 +210,41 @@ class TestDrafterAuditAndShootout(unittest.TestCase):
             self.assertIn("Rooflab Cross-Engine Shootout", render_shootout_svg(rep))
             self.assertIn("| Context |", render_shootout_markdown(rep))
 
+    def test_doctor_check_cmd_fa_fallback_and_amd_uma_sysctl(self) -> None:
+        from rooflab.doctor import check_llama_cmd_pitfalls, run_doctor
+
+        bad_cmd = "llama-server -m Qwen3.8-Flash-Next-UD-IQ4_XS.gguf -ctk q8_0 -ctv q4_0 -lm none"
+        chks = {c["id"]: c for c in check_llama_cmd_pitfalls(bad_cmd, is_amd_uma=True)}
+        self.assertEqual(chks["fa_quant_kv_disabled"]["status"], "WARN")
+        self.assertEqual(chks["fa_mixed_kv_dtypes"]["status"], "WARN")
+        self.assertEqual(chks["fa_qsa_sparse_quant_kv"]["status"], "WARN")
+        self.assertEqual(chks["amd_uma_cmd_direct_io"]["status"], "WARN")
+
+        good_cmd = "llama-server -m Qwen3.8-Flash-Next-UD-IQ4_XS.gguf -fa on -ctk f16 -ctv f16 -lm dio"
+        good_chks = {c["id"]: c for c in check_llama_cmd_pitfalls(good_cmd, is_amd_uma=True)}
+        self.assertEqual(good_chks["llama_cmd_fa_pitfalls"]["status"], "PASS")
+
+        rep = run_doctor(
+            host_info={
+                "system": "linux",
+                "cpu_model": "AMD Ryzen AI Max+ 395",
+                "physical_cores": 16,
+                "ram_total_mib": 131072,
+                "swap_used_mib": 0,
+                "load_mode": "dio",
+                "vm_swappiness": 100,
+                "watermark_boost_factor": 15000,
+                "ttm": {"present": True, "pages_limit_mib": 124000, "page_pool_size_mib": 124000},
+                "gpus": [{"vendor": "amd", "name": "Radeon 8060S", "arch": "gfx1151", "is_uma": True, "vram_total_mib": 2048, "gtt_total_mib": 120000}],
+            },
+            check_cmd=bad_cmd,
+        )
+        by_id = {c["id"]: c for c in rep["checks"]}
+        self.assertEqual(by_id["amd_uma_no_mmap"]["status"], "PASS")
+        self.assertEqual(by_id["amd_uma_vm_sysctl"]["status"], "WARN")
+        self.assertIn("vm.swappiness=10", by_id["amd_uma_vm_sysctl"]["fix_cmd"])
+        self.assertEqual(by_id["fa_qsa_sparse_quant_kv"]["status"], "WARN")
+
 
 if __name__ == "__main__":
     unittest.main()

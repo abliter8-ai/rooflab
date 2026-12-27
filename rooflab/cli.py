@@ -2142,6 +2142,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     try:
         report = run_doctor(
             check_flags=getattr(args, "check_flags", None),
+            check_cmd=getattr(args, "check_cmd", None),
             kv_dtype=getattr(args, "kv_dtype", None),
             proposal_text=getattr(args, "proposal", None),
             calibration_ledger=getattr(args, "calibration_ledger", None),
@@ -4247,6 +4248,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Zero-root 5-second system pitfall scanner (AMD TTM, NVIDIA P2/Field-82/ReBAR, Apple wired limit, Linux host)",
     )
     pdoc.add_argument("--check-flag", action="append", dest="check_flags", help="Optional inference CLI flag to screen against known falsifications")
+    pdoc.add_argument("--check-cmd", default=None, help="Optional llama-server/llama-bench launch command to audit for silent FlashAttention fallback and AMD UMA pitfalls")
     pdoc.add_argument("--kv-dtype", default=None, help="Optional KV cache dtype to screen against falsification registry")
     pdoc.add_argument("--proposal", default=None, help="Optional hypothesis/proposal string to screen against falsification registry")
     pdoc.add_argument("--calibration-ledger", default=None, help="Optional calibration JSONL path for MAPE health check")

@@ -15,11 +15,12 @@ Pure Python stdlib (zero NumPy required). Inspects GGUF draft models read-only
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 import hashlib
 import json
 import re
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any
 
 from .wsp_inspect import TensorInfo, parse_gguf_header
 

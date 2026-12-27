@@ -912,19 +912,31 @@ def _check_amd_uma(
             )
         )
 
-    # --no-mmap (-lm none) advisory for AMD UMA
+    # Direct I/O (-lm dio) / --no-mmap advisory for AMD UMA
     if any(bool(g.get("is_uma")) or "gfx1151" in str(g.get("arch") or "").lower() or (_to_int(g.get("gtt_total_mib")) or 0) >= 8192 for g in amd_gpus):
         load_mode = str(host.get("load_mode") or "").strip().lower()
+        dio_ok = load_mode == "dio"
         no_mmap_ok = bool(host.get("no_mmap")) or load_mode == "none"
-        if no_mmap_ok:
+        if dio_ok:
             checks.append(
                 _make_check(
                     "amd_uma_no_mmap",
                     status="PASS",
                     category="amd_uma",
-                    title="AMD UMA --no-mmap (-lm none) load mode",
+                    title="AMD UMA Direct I/O (-lm dio) / --no-mmap load mode",
+                    measured="load_mode=dio (Direct I/O active)",
+                    detail="Direct I/O avoids 2x page-cache + GTT duplication and btrfs GFP_NOFS stalls on >20 GiB models.",
+                )
+            )
+        elif no_mmap_ok:
+            checks.append(
+                _make_check(
+                    "amd_uma_no_mmap",
+                    status="PASS",
+                    category="amd_uma",
+                    title="AMD UMA Direct I/O (-lm dio) / --no-mmap load mode",
                     measured="load_mode=none (--no-mmap active)",
-                    detail="Avoids Linux page-cache/GTT double buffering and minor-fault jitter.",
+                    detail="Avoids mmap page-fault jitter; for >20 GiB models on 128 GiB UMA prefer -lm dio to avoid buffered pagecache duplication.",
                 )
             )
         else:
@@ -933,12 +945,147 @@ def _check_amd_uma(
                     "amd_uma_no_mmap",
                     status="WARN",
                     category="amd_uma",
-                    title="AMD UMA --no-mmap (-lm none) load mode",
-                    measured="advisory (verify -lm none vs -lm mmap)",
-                    detail="On AMD UMA, mmap can double-buffer weights across page cache and GTT and trigger page-fault stalls.",
-                    fix_cmd="Pass --no-mmap (llama-server) or -lm none (llama-bench); verify with rooflab probe --engine --model <gguf>",
+                    title="AMD UMA Direct I/O (-lm dio) / --no-mmap load mode",
+                    measured="advisory (verify -lm dio vs --no-mmap)",
+                    detail="On AMD UMA, mmap or buffered reads can double-buffer >20 GiB weights across page cache and GTT and trigger swap/btrfs stalls.",
+                    fix_cmd="Pass -lm dio (Direct I/O, best for >20 GiB models) or --no-mmap / -lm none; verify with rooflab probe --engine --model <gguf>",
                 )
             )
+
+        # Linux VM sysctl freeze-prevention check on large AMD UMA (>= 32 GiB RAM)
+        if ram_total_mib >= 32768:
+            swappiness = _to_int(host.get("vm_swappiness"))
+            wbf = _to_int(host.get("watermark_boost_factor"))
+            if read_sysfs:
+                if swappiness is None:
+                    swappiness = _read_int_file(Path("/proc/sys/vm/swappiness"))
+                if wbf is None:
+                    wbf = _read_int_file(Path("/proc/sys/vm/watermark_boost_factor"))
+            if swappiness is not None or wbf is not None:
+                bad_swap = swappiness is not None and swappiness >= 60
+                bad_wbf = wbf is not None and wbf > 0
+                meas = f"vm.swappiness={swappiness}, vm.watermark_boost_factor={wbf}"
+                if bad_swap or bad_wbf:
+                    checks.append(
+                        _make_check(
+                            "amd_uma_vm_sysctl",
+                            status="WARN",
+                            category="amd_uma",
+                            title="AMD UMA Linux VM freeze-prevention sysctl",
+                            measured=meas,
+                            detail="High vm.swappiness or nonzero watermark_boost_factor can trigger 10s+ btrfs/swap stalls when loading >20 GiB GGUFs into GTT.",
+                            fix_cmd="sudo sysctl -w vm.swappiness=10 vm.watermark_boost_factor=0 (and pass -lm dio)",
+                        )
+                    )
+                else:
+                    checks.append(
+                        _make_check(
+                            "amd_uma_vm_sysctl",
+                            status="PASS",
+                            category="amd_uma",
+                            title="AMD UMA Linux VM freeze-prevention sysctl",
+                            measured=meas,
+                            detail="VM sysctl parameters tuned cleanly against pagecache/GTT thrashing.",
+                        )
+                    )
+    return checks
+
+
+def check_llama_cmd_pitfalls(
+    cmd_text: str,
+    *,
+    is_amd_uma: bool = False,
+) -> list[dict[str, str]]:
+    """Audit a llama-server / llama-bench CLI command for silent FlashAttention and UMA pitfalls."""
+    raw = str(cmd_text or "").strip()
+    if not raw:
+        return []
+    tokens = re.findall(r'"[^"]*"|\'[^\']*\'|\S+', raw)
+    norm = [t.strip("\"'") for t in tokens]
+    low_cmd = raw.lower()
+
+    def _flag_val(*names: str) -> str | None:
+        for i, tok in enumerate(norm):
+            for nm in names:
+                if tok == nm and i + 1 < len(norm):
+                    return norm[i + 1].lower()
+                if tok.startswith(nm + "="):
+                    return tok.split("=", 1)[1].lower()
+        return None
+
+    ctk = _flag_val("-ctk", "--cache-type-k")
+    ctv = _flag_val("-ctv", "--cache-type-v")
+    fa_val = _flag_val("-fa", "--flash-attn")
+    has_fa_flag = any(t in ("-fa", "--flash-attn") or t.startswith(("-fa=", "--flash-attn=")) for t in norm)
+    fa_disabled = (fa_val in ("off", "0", "false")) or (not has_fa_flag)
+    lm_val = _flag_val("-lm", "--load-mode")
+    quant_kvs = {"q8_0", "q4_0", "q4_1", "q5_0", "q5_1", "iq4_nl", "q4_k", "q8_k"}
+
+    checks: list[dict[str, str]] = []
+    if (ctk in quant_kvs or ctv in quant_kvs) and fa_disabled:
+        checks.append(
+            _make_check(
+                "fa_quant_kv_disabled",
+                status="WARN",
+                category="command_audit",
+                title="Silent FlashAttention fallback risk (quantized KV without -fa on)",
+                measured=f"-ctk={ctk or 'default'}, -ctv={ctv or 'default'}, -fa={fa_val or ('flag' if has_fa_flag else 'unset')}",
+                detail="Quantized KV cache without FlashAttention enabled forces silent F16 dequantization on every attention op or fails on quantized V.",
+                fix_cmd="Add -fa on (or -fa 1) whenever using quantized -ctk / -ctv.",
+            )
+        )
+
+    if ctk and ctv and ctk != ctv:
+        checks.append(
+            _make_check(
+                "fa_mixed_kv_dtypes",
+                status="WARN",
+                category="command_audit",
+                title="Mixed KV cache dtypes (-ctk != -ctv) slow-path risk",
+                measured=f"-ctk={ctk}, -ctv={ctv}",
+                detail="Mixed K/V dtypes can silently bypass fused FlashAttention fast paths on Vulkan, Metal, and ROCm backends.",
+                fix_cmd=f"Match -ctk and -ctv (for example: -ctk {ctk} -ctv {ctk}).",
+            )
+        )
+
+    is_sparse_qsa = any(k in low_cmd for k in ("qwen3.8-flash-next", "qwen38-flash-next", "qwen4", "nemochonk", "deepseek"))
+    if is_sparse_qsa and (ctk in quant_kvs or ctv in quant_kvs) and (is_amd_uma or "rocm" in low_cmd or "strix" in low_cmd):
+        checks.append(
+            _make_check(
+                "fa_qsa_sparse_quant_kv",
+                status="WARN",
+                category="command_audit",
+                title="Sparse/QSA quantized KV dense-fallback trap on ROCm/UMA",
+                measured=f"sparse/QSA model with -ctk={ctk or 'default'} -ctv={ctv or 'default'}",
+                detail="On ROCm/strix-llama sparse/QSA models, q8_0/q4_0 KV cache can silently fall back to dense attention.",
+                fix_cmd="Pass -ctk f16 -ctv f16 on ROCm/strix-llama for sparse/QSA models (verify with rocprofv3 or llama-bench pp4096@d16K).",
+            )
+        )
+
+    if is_amd_uma and lm_val == "none":
+        checks.append(
+            _make_check(
+                "amd_uma_cmd_direct_io",
+                status="WARN",
+                category="command_audit",
+                title="AMD UMA buffered -lm none swap/btrfs stall risk",
+                measured="-lm none on AMD UMA host",
+                detail="On 128 GiB AMD UMA, buffered reads (-lm none) on >20 GiB models duplicate weights in OS pagecache + GTT and can trigger swap/btrfs stalls.",
+                fix_cmd="Replace -lm none with -lm dio (Direct I/O) for >20 GiB GGUF models on AMD UMA.",
+            )
+        )
+
+    if not checks:
+        checks.append(
+            _make_check(
+                "llama_cmd_fa_pitfalls",
+                status="PASS",
+                category="command_audit",
+                title="Launch command FlashAttention & UMA pitfall screen",
+                measured=f"-fa={fa_val or ('on' if has_fa_flag else 'unset')}, -ctk={ctk or 'default'}, -ctv={ctv or 'default'}",
+                detail="No silent FlashAttention fallback or AMD UMA buffered-I/O traps detected in command.",
+            )
+        )
     return checks
 
 
@@ -1733,6 +1880,7 @@ def run_doctor(
     cmd_runner: Callable[..., Any] | None = None,
     out_path: str | Path | None = None,
     check_flags: Sequence[str] | None = None,
+    check_cmd: str | None = None,
     kv_dtype: str | None = None,
     proposal_text: str | None = None,
     calibration_ledger: str | Path | None = None,
@@ -1864,6 +2012,13 @@ def run_doctor(
             allow_powercfg=(is_windows_system(eff_sys_name) and (not host_injected or cmd_runner is not None)),
         )
     )
+
+    if check_cmd:
+        is_amd_uma_host = any(
+            bool(g.get("is_uma")) or "gfx1151" in str(g.get("arch") or "").lower()
+            for g in amd_gpus
+        )
+        checks.extend(check_llama_cmd_pitfalls(check_cmd, is_amd_uma=is_amd_uma_host))
 
     fals_guard = check_known_falsifications(
         flags=check_flags,
