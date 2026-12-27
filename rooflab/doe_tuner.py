@@ -459,7 +459,7 @@ def analyze_plackett_burman(
     cross-check comparing ``sum(main_effects_us)`` against ``(all_on_us - all_off_us)``.
     """
     if not isinstance(design, dict):
-        raise ValueError("design must be a JSON object produced by generate_plackett_burman_design")
+        raise TypeError("design must be a JSON object produced by generate_plackett_burman_design")
     runs = design.get("runs")
     raw_names = design.get("factor_names")
     if not isinstance(runs, list) or not runs:

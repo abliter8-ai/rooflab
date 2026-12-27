@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from typing import Any
 
 from rooflab.cli import main as cli_main
 from rooflab.doctor import run_doctor
@@ -522,6 +523,9 @@ class TestMeasurementRigorV2(unittest.TestCase):
 
     # --- Security & boundary input validation abuse cases ---
     def test_boundary_input_validation_rejects_malformed_design_and_alpha(self) -> None:
+        bad_design: Any = []
+        with self.assertRaises(TypeError):
+            analyze_plackett_burman(bad_design, [])
         with self.assertRaises(ValueError):
             analyze_plackett_burman({"runs": [], "factor_names": ["p0"]}, [])
         with self.assertRaises(ValueError):
