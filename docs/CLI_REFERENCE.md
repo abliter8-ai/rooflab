@@ -419,7 +419,7 @@ rooflab export-patches --repo /path/to/llama.cpp --out ./patches --base e300919
 
 ---
 
-### Telemetry, Conservation & Audit Gates (`sensors`, `valleys`, `step-audit`, `hw-model`, `trace-audit`, `audit-fleet`, `parity-gate`, `engine-compare`, `contract-smoke`, `negctl`)
+### Telemetry, Conservation & Audit Gates (`sensors`, `valleys`, `step-audit`, `hw-model`, `trace-audit`, `audit-fleet`, `parity-gate`, `engine-compare`, `shootout`, `drafter-audit`, `contract-smoke`, `negctl`)
 
 | Command | Purpose | Example |
 |---|---|---|
@@ -431,6 +431,8 @@ rooflab export-patches --repo /path/to/llama.cpp --out ./patches --base e300919
 | `audit-fleet` | Multi-model fleet release gate checking utilization, residual, KL/top-1 parity, A/B stats, and bus hygiene | `rooflab audit-fleet fleet.json --require-all-gates --strict` |
 | `parity-gate` | 3-stage MoE-aware parity gate (op NMSE, Step-0 KL, near-tie router flip -> Delta PPL) | `rooflab parity-gate --input parity.json --json` |
 | `engine-compare` | Cross-engine benchmark & parity aggregator across `llama.cpp`, `vLLM`, `SGLang`, `Ollama`, and `MLX` JSONs | `rooflab engine-compare --input a.json --input b.json --json` |
+| `shootout` | Counterbalanced AB/BA multi-context OpenAI cross-engine referee (`tok/s`, `TTFT`, `J/tok`, `VRAM`, `VmSwap`, CER/exact parity, JSON + MD + zero-dep SVG) | `rooflab shootout --arm llama=http://127.0.0.1:8080/v1 --arm alt=http://127.0.0.1:8081/v1 --contexts 1024,16384 --pairs 6 --out-dir ./out` |
+| `drafter-audit` | Pre-upload 0-VRAM GGUF drafter gate checking `context_length >= target`, `d2t` standalone/sidecar alignment, tokenizer parity, SHA-256, and README hygiene | `rooflab drafter-audit ./draft.gguf --target ./target.gguf --readme ./README.md` |
 | `contract-smoke` | Fast 5-second OpenAI server contract smoke suite (`ignore_eos`, streaming, stop tokens, logprobs) | `rooflab contract-smoke --url http://127.0.0.1:8080/v1 --json` |
 | `negctl` | Planted-bug negative-control verifier (`run`) and strict `ORION_*`/`ROOFLAB_*` env-flag typo auditor (`audit-env`) | `rooflab negctl audit-env --json` |
 

@@ -3259,6 +3259,70 @@ class _GroupedSubcommandHelpFormatter(argparse.RawDescriptionHelpFormatter):
         return super()._format_action(action)
 
 
+def cmd_drafter_audit(args: argparse.Namespace) -> int:
+    from .drafter_audit import (
+        audit_drafter_gguf,
+        drafter_audit_to_json,
+        render_drafter_audit_ascii,
+    )
+
+    report = audit_drafter_gguf(
+        args.draft,
+        target_path=args.target,
+        config_json_path=args.config_json,
+        readme_path=args.readme,
+        expected_sidecar_dynamic_slots=int(args.sidecar_dynamic_slots),
+        compute_sha256=not bool(args.no_sha256),
+    )
+    if args.out:
+        Path(args.out).write_text(drafter_audit_to_json(report), encoding="utf-8")
+    if args.json:
+        print(drafter_audit_to_json(report), end="")
+    else:
+        print(render_drafter_audit_ascii(report), end="")
+    if report["verdict"] == "FAIL":
+        return 2
+    if args.strict and report["verdict"] != "PASS":
+        return 2
+    return 0
+
+
+def cmd_shootout(args: argparse.Namespace) -> int:
+    from .shootout import (
+        parse_arm_spec,
+        render_shootout_markdown,
+        run_shootout,
+        shootout_to_json,
+        write_shootout_artifacts,
+    )
+
+    arms = [parse_arm_spec(s) for s in (args.arm or [])]
+    contexts = [int(x.strip()) for x in str(args.contexts).split(",") if x.strip()]
+    report = run_shootout(
+        arms,
+        contexts=contexts,
+        pairs=int(args.pairs),
+        max_tokens=int(args.max_tokens),
+        temperature=float(args.temperature),
+        seed=int(args.seed),
+        baseline_arm=args.baseline,
+        max_cer=float(args.max_cer),
+        allow_swap=bool(args.allow_swap),
+        allow_insecure_http=bool(args.allow_insecure_http),
+        timeout=float(args.timeout),
+    )
+    if args.out_dir:
+        written = write_shootout_artifacts(report, args.out_dir)
+        report["artifacts"] = written
+    if args.json:
+        print(shootout_to_json(report), end="")
+    else:
+        print(render_shootout_markdown(report), end="")
+    if any(r.get("winner") is None for r in report.get("results") or []):
+        return 2
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     from .doe_tuner import PRESET_FACTOR_SPACES
     from .roofline_probe import BUILTIN_PROFILES
@@ -4588,6 +4652,40 @@ def build_parser() -> argparse.ArgumentParser:
     psa.add_argument("--extra-env", action="append", default=[], help="Extra KEY=VAL env vars for live capture")
     psa.add_argument("--json", action="store_true", help="Print JSON summary to stdout")
     psa.set_defaults(func=cmd_step_audit)
+
+    pda = sub.add_parser(
+        "drafter-audit",
+        help="Pre-upload GGUF drafter gate: context_length, d2t alignment, tokenizer parity, and README checks",
+    )
+    pda.add_argument("draft", help="Path to draft GGUF file (0 MiB VRAM read-only)")
+    pda.add_argument("--target", default=None, help="Optional target model GGUF for context/tokenizer/vocab parity")
+    pda.add_argument("--config-json", default=None, help="Optional HF config.json for max_position_embeddings check")
+    pda.add_argument("--readme", default=None, help="Optional HF model card README.md for release hygiene checks")
+    pda.add_argument("--sidecar-dynamic-slots", type=int, default=512, help="Reserved dynamic prompt slots for sidecar d2t GGUFs (default: 512)")
+    pda.add_argument("--no-sha256", action="store_true", help="Skip SHA-256 hashing for instant metadata-only check")
+    pda.add_argument("--strict", action="store_true", help="Exit 2 on WARN as well as FAIL")
+    pda.add_argument("--out", default=None, help="Optional path to write JSON audit report")
+    pda.add_argument("--json", action="store_true", help="Emit strict finite JSON")
+    pda.set_defaults(func=cmd_drafter_audit)
+
+    psh = sub.add_parser(
+        "shootout",
+        help="Counterbalanced AB/BA cross-engine referee (tok/s, TTFT, J/tok, VRAM, VmSwap, parity, MD+SVG)",
+    )
+    psh.add_argument("--arm", action="append", required=True, help="Engine endpoint spec: NAME=http://host:port/v1 (or NAME=URL|MODEL_ID); pass 2+")
+    psh.add_argument("--contexts", default="1024,16384", help="Comma-separated prompt context lengths (default: 1024,16384)")
+    psh.add_argument("--pairs", type=int, default=6, help="Counterbalanced AB/BA pairs per context (default: 6)")
+    psh.add_argument("--max-tokens", type=int, default=128, help="Decode tokens per trial (default: 128)")
+    psh.add_argument("--temperature", type=float, default=0.0, help="Sampling temperature (default: 0.0 for greedy parity)")
+    psh.add_argument("--seed", type=int, default=42, help="Sampling seed (default: 42)")
+    psh.add_argument("--baseline", default=None, help="Baseline arm name (default: first --arm)")
+    psh.add_argument("--max-cer", type=float, default=0.02, help="Max allowed character error rate vs baseline (default: 0.02)")
+    psh.add_argument("--allow-swap", action="store_true", help="Do not void arms with VmSwap > 0 kB")
+    psh.add_argument("--allow-insecure-http", action="store_true", help="Allow non-loopback plain HTTP endpoints")
+    psh.add_argument("--timeout", type=float, default=180.0, help="Per-request timeout seconds (default: 180)")
+    psh.add_argument("--out-dir", default=None, help="Optional directory to write JSON receipt, Markdown table, and SVG chart")
+    psh.add_argument("--json", action="store_true", help="Emit strict finite JSON")
+    psh.set_defaults(func=cmd_shootout)
 
     return p
 
