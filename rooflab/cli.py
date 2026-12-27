@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import re
 import subprocess
 import sys
@@ -521,6 +522,7 @@ def _parse_layer_dims_arg(raw: str | None, *, default_quant: str | None = None) 
 
 
 def cmd_stats(args: argparse.Namespace) -> int:
+    from .gate_policy import RELEASE_GATE_POLICY
     from .stats_gate import (
         aa_calibration_to_dict,
         ab_stats_to_dict,
@@ -531,6 +533,9 @@ def cmd_stats(args: argparse.Namespace) -> int:
         binary_sha256,
         build_balanced_ab_schedule,
         check_first_arm_position_bias,
+        decompose_spec_throughput,
+        paired_non_inferiority_test,
+        validate_spec_decomposition,
         wait_for_cooldown,
     )
 
@@ -541,6 +546,7 @@ def cmd_stats(args: argparse.Namespace) -> int:
         if getattr(args, "telemetry_log", None):
             raw_tel = json.loads(Path(args.telemetry_log).read_text(encoding="utf-8"))
             tel_samples = raw_tel.get("samples") if isinstance(raw_tel, dict) else raw_tel
+        policy = RELEASE_GATE_POLICY if getattr(args, "release_policy", False) else None
         st = analyze_paired_ab(
             off_v,
             on_v,
@@ -549,12 +555,78 @@ def cmd_stats(args: argparse.Namespace) -> int:
             pair_orders=_parse_str_list(getattr(args, "orders", None)),
             position_bias_warn_pct=float(getattr(args, "bias_warn_pct", 1.0)),
             telemetry_samples=tel_samples,
+            policy=policy,
         )
         if args.md:
             print(ab_stats_to_markdown(st, label=args.label))
         else:
             print(json.dumps(ab_stats_to_dict(st), indent=2, allow_nan=False))
-        return 2 if st.stat_verdict in ("VOID_CONFOUND", "DRIFT_CONTAMINATED") else 0
+        return (
+            2
+            if st.stat_verdict in ("VOID_CONFOUND", "DRIFT_CONTAMINATED", "NEEDS_AA_CALIBRATION")
+            else 0
+        )
+    if args.stats_cmd == "spec-decompose":
+        step_ms = _parse_float_list(args.step_ms)
+        accepted = _parse_float_list(args.accepted)
+        domains = _parse_str_list(getattr(args, "domains", None))
+        dec = decompose_spec_throughput(
+            step_ms,
+            accepted,
+            domain_labels=domains,
+            alpha=float(args.alpha),
+        )
+        rc = 0
+        if args.measured_tps is not None:
+            if args.validate_domain:
+                if args.validate_domain not in dec["by_domain"]:
+                    raise ValueError(
+                        f"Unknown --validate-domain {args.validate_domain!r}; "
+                        f"available: {sorted(dec['by_domain'])}"
+                    )
+                pred_tps = float(dec["by_domain"][args.validate_domain]["predicted_tps"])
+            else:
+                pred_tps = float(dec["overall"]["predicted_tps"])
+            val = validate_spec_decomposition(
+                pred_tps,
+                float(args.measured_tps),
+                max_rel_err_pct=float(args.max_rel_err_pct),
+            )
+            dec["validation"] = val
+            if getattr(args, "strict", False) and not val["passed"]:
+                rc = 2
+        print(json.dumps(dec, indent=2, allow_nan=False))
+        return rc
+    if args.stats_cmd == "non-inferiority":
+        def _parse_bool_list(raw: str | None) -> list[int] | None:
+            if raw is None:
+                return None
+            out: list[int] = []
+            for tok in raw.split(","):
+                t = tok.strip().lower()
+                if not t:
+                    continue
+                if t in ("1", "true", "t", "yes", "y"):
+                    out.append(1)
+                elif t in ("0", "false", "f", "no", "n"):
+                    out.append(0)
+                else:
+                    raise ValueError(f"Invalid boolean flag {tok!r}; expected 0/1 or true/false")
+            return out
+
+        stock_c = _parse_bool_list(getattr(args, "stock_correct", None))
+        cand_c = _parse_bool_list(getattr(args, "cand_correct", None))
+        res = paired_non_inferiority_test(
+            stock_correct=stock_c,
+            cand_correct=cand_c,
+            n_total=args.n_total,
+            n_stock_only=args.n_stock_only,
+            n_cand_only=args.n_cand_only,
+            margin_pp=float(args.margin_pp),
+            alpha=float(args.alpha),
+        )
+        print(json.dumps(res, indent=2, allow_nan=False))
+        return 2 if (getattr(args, "strict", False) and not res["non_inferior"]) else 0
     if args.stats_cmd == "schedule":
         sched = build_balanced_ab_schedule(args.pairs, start_with=args.start_with)
         print(json.dumps(sched, indent=2, allow_nan=False))
@@ -715,12 +787,46 @@ def cmd_perf(args: argparse.Namespace) -> int:
 def cmd_doe(args: argparse.Namespace) -> int:
     from .doe_tuner import (
         PRESET_FACTOR_SPACES,
+        analyze_plackett_burman,
         generate_morris_design,
+        generate_plackett_burman_design,
         generate_taguchi_design,
     )
 
     if args.doe_cmd == "presets":
         print(json.dumps({k: [{"name": f.name, "levels": f.levels} for f in v] for k, v in PRESET_FACTOR_SPACES.items()}, indent=2))
+        return 0
+    if args.doe_cmd == "pb":
+        if getattr(args, "design_json", None):
+            design = json.loads(Path(args.design_json).read_text(encoding="utf-8"))
+        else:
+            factor_names = _parse_str_list(getattr(args, "factors", None))
+            if not factor_names:
+                raise ValueError("Provide --factors (comma-separated) or --design-json for `rooflab doe pb`")
+            design = generate_plackett_burman_design(
+                factor_names,
+                foldover=not bool(getattr(args, "no_foldover", False)),
+            )
+        if getattr(args, "latencies", None):
+            lats = _parse_float_list(args.latencies)
+            an = analyze_plackett_burman(
+                design,
+                lats,
+                all_off_us=args.all_off_us,
+                all_on_us=args.all_on_us,
+                interaction_warn_pct=float(args.interaction_warn_pct),
+            )
+            for item in an.get("effects", []):
+                tr = item.get("t_ratio")
+                if isinstance(tr, float) and not math.isfinite(tr):
+                    item["t_ratio"] = None
+            print(json.dumps(an, indent=2, allow_nan=False))
+            if getattr(args, "strict", False):
+                ac = an.get("additivity_check")
+                if ac is not None and not ac.get("additive_ok", True):
+                    return 2
+            return 0
+        print(json.dumps(design, indent=2, allow_nan=False))
         return 0
     factors = PRESET_FACTOR_SPACES[args.preset]
     if args.doe_cmd == "morris":
@@ -3509,9 +3615,38 @@ def build_parser() -> argparse.ArgumentParser:
     sab.add_argument("--bias-warn-pct", type=float, default=1.0, help="First-arm position bias warning threshold pct")
     sab.add_argument("--lower-is-better", action="store_true", help="Set for latency metrics (ms, us)")
     sab.add_argument("--noise-floor", type=float, help="Calibrated A/A noise floor in percent")
+    sab.add_argument(
+        "--release-policy",
+        action="store_true",
+        help="Enforce RELEASE_GATE_POLICY (requires --noise-floor calibrated via rooflab stats aa)",
+    )
     sab.add_argument("--telemetry-log", default=None, help="Optional JSON telemetry log for OLS clock/thermal adjustment")
     sab.add_argument("--label", default="A/B Gate")
     sab.add_argument("--md", action="store_true", help="Print Markdown report instead of JSON")
+    ssd = ssub.add_parser(
+        "spec-decompose",
+        help="Decompose speculative decoding throughput into hardware step latency and per-domain acceptance tau",
+    )
+    ssd.add_argument("--step-ms", required=True, help="Comma-separated hardware verification step latencies in ms")
+    ssd.add_argument("--accepted", required=True, help="Comma-separated accepted tokens per step (tau) across prompts")
+    ssd.add_argument("--domains", default=None, help="Optional comma-separated domain labels matching --accepted")
+    ssd.add_argument("--alpha", type=float, default=0.05, help="Two-sided significance level for CI (default: 0.05)")
+    ssd.add_argument("--measured-tps", type=float, default=None, help="Optional live measured tok/s to validate against prediction")
+    ssd.add_argument("--validate-domain", default=None, help="Optional domain key to validate against --measured-tps (default: overall)")
+    ssd.add_argument("--max-rel-err-pct", type=float, default=10.0, help="Max relative error pct for validation pass (default: 10.0)")
+    ssd.add_argument("--strict", action="store_true", help="Exit 2 if --measured-tps validation fails")
+    sni = ssub.add_parser(
+        "non-inferiority",
+        help="Paired question-level non-inferiority test (Miller 2024) for quality claims",
+    )
+    sni.add_argument("--stock-correct", default=None, help="Comma-separated 0/1 flags for stock correctness per prompt")
+    sni.add_argument("--cand-correct", default=None, help="Comma-separated 0/1 flags for candidate correctness per prompt")
+    sni.add_argument("--n-total", type=int, default=None, help="Total paired prompts (alternative to per-prompt flags)")
+    sni.add_argument("--n-stock-only", type=int, default=None, help="Prompts correct only in stock")
+    sni.add_argument("--n-cand-only", type=int, default=None, help="Prompts correct only in candidate")
+    sni.add_argument("--margin-pp", type=float, default=1.0, help="Pre-specified non-inferiority margin in pp (default: 1.0)")
+    sni.add_argument("--alpha", type=float, default=0.05, help="Two-sided alpha (default: 0.05 -> 95 pct CI)")
+    sni.add_argument("--strict", action="store_true", help="Exit 2 when non-inferiority fails")
     ssched = ssub.add_parser("schedule", help="Generate symmetric counterbalanced AB/BA/BA/AB schedule")
     ssched.add_argument("--pairs", type=int, default=4, help="Number of pairs (default: 4, warns on odd)")
     ssched.add_argument("--start-with", default="AB", help="Initial pair direction (AB or BA)")
@@ -3591,6 +3726,15 @@ def build_parser() -> argparse.ArgumentParser:
     dm.add_argument("--seed", type=int, default=42)
     dt = dsub.add_parser("taguchi", help="Generate Taguchi orthogonal array plan (L4/L8/L9/L16)")
     dt.add_argument("--preset", required=True, choices=sorted(PRESET_FACTOR_SPACES.keys()))
+    dpb = dsub.add_parser("pb", help="Generate or analyze a (folded) Plackett-Burman screening design for binary patch kill-switches")
+    dpb.add_argument("--factors", default=None, help="Comma-separated binary factor / patch names")
+    dpb.add_argument("--no-foldover", action="store_true", help="Disable foldover (default: folded to de-alias 2-factor interactions)")
+    dpb.add_argument("--design-json", default=None, help="Path to existing PB design JSON (for analysis)")
+    dpb.add_argument("--latencies", default=None, help="Comma-separated measured latencies in us/token (same length as design runs)")
+    dpb.add_argument("--all-off-us", type=float, default=None, help="Optional all-OFF latency in us/token for additivity cross-check")
+    dpb.add_argument("--all-on-us", type=float, default=None, help="Optional all-ON latency in us/token for additivity cross-check")
+    dpb.add_argument("--interaction-warn-pct", type=float, default=15.0, help="Additivity residual warn threshold pct (default: 15.0)")
+    dpb.add_argument("--strict", action="store_true", help="Exit 2 when additivity cross-check fails")
     pdoe.set_defaults(func=cmd_doe)
 
     pdom = sub.add_parser("domain", help="Application-adaptive prompt suites and on-policy self-distillation")

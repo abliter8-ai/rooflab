@@ -366,3 +366,188 @@ def analyze_taguchi(
         "predicted_optimal_response": round(predicted_additive, 4),
         "factor_ranks": factor_effects,
     }
+
+
+# ---------------------------------------------------------------------------
+# Stage 3: Folded Plackett-Burman Binary Patch Screening (N in {12, 20, 24, 48})
+# ---------------------------------------------------------------------------
+
+_PB_PALEY_PRIMES: tuple[int, ...] = (11, 19, 23, 47)
+
+
+def _paley_pb_matrix(n_runs: int) -> list[list[int]]:
+    """Construct exact Paley Type I Plackett-Burman matrix (+1/-1) of size N x (N-1).
+
+    For prime p = N - 1 with p == 3 (mod 4), Legendre-symbol circulant rows plus an all-minus
+    row produce an exact orthogonal screening matrix with column sum 0 and X^T X = N * I.
+    """
+    p = n_runs - 1
+    if p not in _PB_PALEY_PRIMES:
+        raise ValueError(
+            f"Unsupported Plackett-Burman size N={n_runs}; supported: {[q + 1 for q in _PB_PALEY_PRIMES]}"
+        )
+    qr = {(a * a) % p for a in range(1, p)}
+    first_row = [1 if ((j in qr) or j == 0) else -1 for j in range(p)]
+    rows: list[list[int]] = []
+    for r in range(p):
+        rows.append([first_row[(j - r) % p] for j in range(p)])
+    rows.append([-1] * p)
+    return rows
+
+
+def generate_plackett_burman_design(
+    factor_names: list[str],
+    *,
+    foldover: bool = True,
+) -> dict[str, Any]:
+    """Generate a (folded) Plackett-Burman 2-level design for binary patch kill-switches.
+
+    Tests up to 47 binary switches in 48 runs (or 96 folded runs that completely de-alias
+    main effects from two-factor interactions), cutting run count ~5-10x vs one-at-a-time AB.
+    """
+    if not factor_names:
+        raise ValueError("factor_names must be non-empty")
+    if len(set(factor_names)) != len(factor_names):
+        raise ValueError("factor_names must be unique")
+    k = len(factor_names)
+    base_n: int | None = None
+    for p in _PB_PALEY_PRIMES:
+        if k <= p:
+            base_n = p + 1
+            break
+    if base_n is None:
+        raise ValueError(f"Too many binary factors ({k}); maximum supported is {_PB_PALEY_PRIMES[-1]}")
+
+    base_mat = _paley_pb_matrix(base_n)
+    mat = [row[:k] for row in base_mat]
+    if foldover:
+        mat = mat + [[-v for v in row] for row in mat]
+
+    runs: list[dict[str, Any]] = []
+    for run_id, signs in enumerate(mat):
+        runs.append(
+            {
+                "run_id": run_id,
+                "fold_half": 0 if run_id < base_n else 1,
+                "signs": list(signs),
+                "params": {name: (s > 0) for name, s in zip(factor_names, signs)},
+            }
+        )
+    return {
+        "design": f"PB{base_n}" + ("_foldover" if foldover else ""),
+        "base_n": base_n,
+        "foldover": bool(foldover),
+        "n_factors": k,
+        "n_runs": len(runs),
+        "factor_names": list(factor_names),
+        "runs": runs,
+    }
+
+
+def analyze_plackett_burman(
+    design: dict[str, Any],
+    latency_us_per_token: list[float],
+    *,
+    all_off_us: float | None = None,
+    all_on_us: float | None = None,
+    interaction_warn_pct: float = 15.0,
+) -> dict[str, Any]:
+    """Analyze a Plackett-Burman patch screen in additive latency (us/token).
+
+    Negative ``effect_us`` means enabling the patch REDUCES latency (faster).
+    When ``all_off_us`` and ``all_on_us`` are provided, runs the mandatory additivity
+    cross-check comparing ``sum(main_effects_us)`` against ``(all_on_us - all_off_us)``.
+    """
+    runs = design["runs"]
+    names: list[str] = list(design["factor_names"])
+    n = len(runs)
+    if len(latency_us_per_token) != n:
+        raise ValueError("latency_us_per_token length must match design n_runs")
+    y = [float(v) for v in latency_us_per_token]
+    if any((not math.isfinite(v)) or v <= 0.0 for v in y):
+        raise ValueError("All latency_us_per_token values must be finite and > 0")
+
+    grand_mean = sum(y) / float(n)
+    half_n = n / 2.0
+    effects: list[dict[str, Any]] = []
+    # Main effect of switching factor j from OFF (-1) to ON (+1) in us/token
+    y_hat = [grand_mean] * n
+    for j, name in enumerate(names):
+        s_on = sum(y[i] for i in range(n) if runs[i]["signs"][j] > 0) / half_n
+        s_off = sum(y[i] for i in range(n) if runs[i]["signs"][j] < 0) / half_n
+        eff = s_on - s_off  # negative = speedup (latency drop)
+        for i in range(n):
+            y_hat[i] += 0.5 * eff * runs[i]["signs"][j]
+        effects.append(
+            {
+                "factor": name,
+                "effect_us": round(eff, 4),
+                "mean_on_us": round(s_on, 4),
+                "mean_off_us": round(s_off, 4),
+            }
+        )
+
+    dof = n - len(names) - 1
+    ss_res = sum((y[i] - y_hat[i]) ** 2 for i in range(n))
+    sigma_run = math.sqrt(ss_res / float(dof)) if dof >= 1 else 0.0
+    # Standard error of difference between two means of size N/2: 2 * sigma / sqrt(N)
+    se_effect = (2.0 * sigma_run / math.sqrt(float(n))) if n > 0 else 0.0
+    for item in effects:
+        item["se_us"] = round(se_effect, 4)
+        item["t_ratio"] = round(abs(item["effect_us"]) / se_effect, 2) if se_effect > 1e-12 else float("inf")
+        item["direction"] = (
+            "SPEEDUP" if item["effect_us"] < 0.0 else ("REGRESSION" if item["effect_us"] > 0.0 else "NEUTRAL")
+        )
+
+    effects.sort(key=lambda x: x["effect_us"])
+    sum_effects = sum(x["effect_us"] for x in effects)
+
+    # Foldover even-order (2-factor) interaction detector:
+    # For any purely additive model, 0.5 * (y(+s) + y(-s)) == grand_mean identically
+    # because all odd-order main effects cancel while even-order 2-factor interactions survive.
+    foldover_even_rms: float | None = None
+    if bool(design.get("foldover", False)):
+        base_n = int(design.get("base_n", n // 2))
+        if base_n > 0 and 2 * base_n == n:
+            pair_resids = [0.5 * (y[i] + y[i + base_n]) - grand_mean for i in range(base_n)]
+            foldover_even_rms = math.sqrt(sum(r * r for r in pair_resids) / float(base_n))
+
+    additivity_check: dict[str, Any] | None = None
+    if all_off_us is not None and all_on_us is not None:
+        obs_delta = float(all_on_us) - float(all_off_us)
+        resid_us = obs_delta - sum_effects
+        denom = max(1e-6, abs(obs_delta))
+        resid_pct = abs(resid_us) / denom * 100.0
+        even_pct = (foldover_even_rms / denom * 100.0) if foldover_even_rms is not None else 0.0
+        additivity_check = {
+            "all_off_us": round(float(all_off_us), 4),
+            "all_on_us": round(float(all_on_us), 4),
+            "observed_total_delta_us": round(obs_delta, 4),
+            "sum_main_effects_us": round(sum_effects, 4),
+            "interaction_residual_us": round(resid_us, 4),
+            "interaction_residual_pct": round(resid_pct, 2),
+            "foldover_even_interaction_rms_us": (
+                round(foldover_even_rms, 4) if foldover_even_rms is not None else None
+            ),
+            "foldover_even_interaction_pct": round(even_pct, 2) if foldover_even_rms is not None else None,
+            "additive_ok": bool(
+                resid_pct <= float(interaction_warn_pct)
+                and even_pct <= (0.5 * float(interaction_warn_pct))
+            ),
+        }
+
+    return {
+        "design": design["design"],
+        "n_runs": n,
+        "n_factors": len(names),
+        "foldover": bool(design.get("foldover", False)),
+        "grand_mean_us": round(grand_mean, 4),
+        "sigma_run_us": round(sigma_run, 4),
+        "se_effect_us": round(se_effect, 4),
+        "foldover_even_interaction_rms_us": (
+            round(foldover_even_rms, 4) if foldover_even_rms is not None else None
+        ),
+        "sum_main_effects_us": round(sum_effects, 4),
+        "effects": effects,
+        "additivity_check": additivity_check,
+    }

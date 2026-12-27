@@ -10,6 +10,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ---
 
+## [0.7.0] - 2026-12-27
+
+### Added
+- **Measurement Rigor v2 Statistical & Experimental-Design Suite (`rooflab/gate_policy.py`, `rooflab/stats_gate.py`, `rooflab/doe_tuner.py`, `rooflab/cli.py`, `docs/MEASUREMENT_RIGOR_V2.md`):**
+  - `RELEASE_GATE_POLICY` and `rooflab stats ab --release-policy`: requires a calibrated `--noise-floor` from `rooflab stats aa`, returning `NEEDS_AA_CALIBRATION` (exit code `2`) instead of `STAT_WIN` when absent.
+  - `rooflab stats spec-decompose` (`decompose_spec_throughput`, `validate_spec_decomposition`): separates low-variance hardware step time (`t_step_ms`) from high-variance prompt acceptance (`tau`) with per-domain 95% CIs and `--measured-tps --strict` validation.
+  - `rooflab stats non-inferiority` (`paired_non_inferiority_test`): paired question-level non-inferiority test (Miller 2024 discordant-pair SE, 95% CI vs pre-specified `-margin_pp`, and required prompt count sizing) replacing unqualified `"0% quality loss"` claims.
+  - `summarize_decode_energy_window`: isolates decode-only `J/token` after dropping warmup runs, annotates `+/-5%` NVML absolute calibration bounds (Yang et al. 2023), and suppresses sub-`1%` energy deltas.
+  - `rooflab doe pb` (`generate_plackett_burman_design`, `analyze_plackett_burman`): exact Paley Type I folded Plackett-Burman screening (`PB12/20/24/48`) for up to 47 binary patch switches in additive `us/token` with foldover even-order interaction RMS and `all-on / all-off` additivity cross-check (`--strict`).
+- **4-Phase Quiet-Host RTX 3090 (`330 W`) v0.7 Release Gate Audit (`docs/V07_RELEASE_GATE_REPORT_RTX3090.md`, `results/v07_release_gate_gemma4_26b_rtx3090_330w.json`):**
+  - Audited `Gemma-4-26B-A4B` (`Q4_K_XL`, `Q8_0` KV, `VmSwap = 0 KB`) against unmodified upstream `llama.cpp b12631` (`e300919cc`): fixed-text full-sequence KLD (`0.0814` inside Stock-vs-Stock `-ub 256` noise floor `0.0804`), Kalibera-Jones `3x3x3` AA floor (`0.582%`, `process_start = 53.73%`), same-session three-arm `N=6 AB/BA` (`Plain 163.03 -> 323.10 t/s` `1.982x`; `MTP vs Best-Stock 206.28 -> 435.08 t/s` `2.109x`, `-58.1%` decode `J/tok`), 48-prompt 4-domain spec decomposition (`< 3.0%` rel err), and confirmatory `N = 400` paired non-inferiority audit (`4/4 PASS` at `1.0 pp` margin; `Patched-ON MTP vs Stock-MTP` `+0.25 pp [-0.60, +1.10]` pp, `76.75%` exact text vs `74.25%` Stock-vs-Stock `-ub 16`).
+
+### Fixed
+- **Power-Cap & Physically Bounded Clock Covariate Adjustment (`rooflab/live_monitor.py`):**
+  - Distinguished intentional balanced `SW_POWER_CAP` (gated by `>= 15 pp` per-arm residency imbalance) from hard thermal/HW throttling (`SW_THERMAL`, `HW_THERMAL`, `HW_SLOWDOWN`, `HW_POWER_BRAKE`).
+  - Clamped SM clock covariate elasticity to physical log-bounds `e in [0, 1]` and separated conservative utilization-driven power-cap boost sag (where a faster arm wins despite lower SM clocks) from clock-inflated confounds.
+- **Idle P8 PCIe ASPM Power-Save False Warning (`rooflab/doctor.py`):**
+  - Reports `PASS (idle P8 ASPM power-save)` for full-width `x16` PCIe Gen1 downclocking in idle P-states (`>= P5`) while preserving `WARN` on active-load Gen1 clamps and real `x4` lane-width downtraining.
+
+---
+
 ## [0.6.6] - 2026-12-27
 
 ### Added

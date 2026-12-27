@@ -80,7 +80,7 @@ Example terminal output (`rooflab live --demo --once --no-color`):
 
 ### 2. Optional `llama.cpp` CUDA kernel stack (Docker or Linux binary, `sm_80` to `sm_120`)
 
-On top of the engine-agnostic CLI, `rooflab` ships verified 0-spill CUDA kernels for RTX 3000/4000/5000, L4, A100, and H100 as a **1-command Docker image**, a prebuilt Linux tarball, or a 4-command source build. Same standard `.gguf` files, no proprietary format conversion, `0%` quality loss.
+On top of the engine-agnostic CLI, `rooflab` ships verified 0-spill CUDA kernels for RTX 3000/4000/5000, L4, A100, and H100 as a **1-command Docker image**, a prebuilt Linux tarball, or a 4-command source build. Same standard `.gguf` files, no proprietary format conversion, audited with fixed-text logit KLD and paired non-inferiority testing (e.g. `Gemma-4-26B` RTX 3090 `Q8_0` KV: no measurable accuracy loss on 400 prompts, paired 95% CI `[-0.60, +1.10]` pp; see [docs/MEASUREMENT_RIGOR_V2.md](docs/MEASUREMENT_RIGOR_V2.md) and [docs/V07_RELEASE_GATE_REPORT_RTX3090.md](docs/V07_RELEASE_GATE_REPORT_RTX3090.md)).
 
 **Option A -- 1-Command Docker (GHCR, zero compiling):**
 

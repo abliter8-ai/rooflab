@@ -4498,11 +4498,19 @@ def _ols_fit_covariates(
     temp_c: Sequence[float | None],
     *,
     arm_labels: Sequence[str] | None = None,
+    higher_is_better: bool = False,
 ) -> dict[str, Any]:
-    """Fit pooled within-arm (or global) OLS of latency on (clk_sm_mhz, temp_c) & adjust."""
+    """Fit physically bounded within-arm (or global) clock/temp covariate adjustment.
+
+    Uses multiplicative log-elasticity for SM clock so that:
+      - Throughput (higher_is_better=True) scales at most linearly with clock (elasticity e in [0, 1]).
+      - Latency (higher_is_better=False) scales at most inversely with clock (elasticity e in [0, 1]).
+    This prevents small within-arm clock jitter plus one outlier from extrapolating an unphysical
+    slope across a 2x+ speedup (e.g. turning +122% into +37.9% from a 2.5% clock difference).
+    """
     n = len(ys)
-    valid_clk = [c for c in clk_sm if c is not None and math.isfinite(float(c))]
-    valid_tmp = [t for t in temp_c if t is not None and math.isfinite(float(t))]
+    valid_clk = [float(c) for c in clk_sm if c is not None and math.isfinite(float(c)) and float(c) > 0.0]
+    valid_tmp = [float(t) for t in temp_c if t is not None and math.isfinite(float(t))]
     ref_clk = sum(valid_clk) / len(valid_clk) if valid_clk else None
     ref_tmp = sum(valid_tmp) / len(valid_tmp) if valid_tmp else None
 
@@ -4532,55 +4540,80 @@ def _ols_fit_covariates(
                 out[i] = float(arr[i]) - m
         return out
 
-    dy = _demean(ys) if (can_fit_ols and n >= 2) else [0.0] * n
-    d_clk = _demean([float(c) for c in clk_sm]) if (can_fit_ols and use_clk) else [0.0] * n
-    d_tmp = _demean([float(t) for t in temp_c]) if (can_fit_ols and use_tmp) else [0.0] * n
+    ln_ys = [math.log(max(1e-12, float(v))) for v in ys]
+    ln_clks = [math.log(max(1e-12, float(c))) for c in clk_sm] if use_clk else [0.0] * n
+    raw_tmps = [float(t) for t in temp_c] if use_tmp else [0.0] * n
+
+    d_lny = _demean(ln_ys) if (can_fit_ols and n >= 2) else [0.0] * n
+    d_lnclk = _demean(ln_clks) if (can_fit_ols and use_clk) else [0.0] * n
+    d_tmp = _demean(raw_tmps) if (can_fit_ols and use_tmp) else [0.0] * n
 
     if not can_fit_ols:
         use_clk = False
         use_tmp = False
-    if use_clk and sum(v * v for v in d_clk) <= 1e-9:
+    if use_clk and sum(v * v for v in d_lnclk) <= 1e-12:
         use_clk = False
     if use_tmp and sum(v * v for v in d_tmp) <= 1e-9:
         use_tmp = False
 
-    slope_clk = 0.0
-    slope_tmp = 0.0
-    predictors: list[str] = []
-    if use_clk and use_tmp and eff_dof >= 3:
-        x1, x2 = d_clk, d_tmp
-        a = [
-            [sum(u * u for u in x1), sum(u * v for u, v in zip(x1, x2))],
-            [sum(u * v for u, v in zip(x1, x2)), sum(v * v for v in x2)],
-        ]
-        b = [sum(u * y for u, y in zip(x1, dy)), sum(v * y for v, y in zip(x2, dy))]
-        sol = _solve_linear_system(a, b)
-        if sol is not None:
-            slope_clk, slope_tmp = sol[0], sol[1]
-            predictors = ["clk_sm_mhz", "temp_c"]
-    if not predictors and use_clk and eff_dof >= 2:
-        sxx = sum(u * u for u in d_clk)
-        if sxx > 1e-9:
-            slope_clk = sum(u * y for u, y in zip(d_clk, dy)) / sxx
-            predictors = ["clk_sm_mhz"]
-    elif not predictors and use_tmp and eff_dof >= 2:
-        sxx = sum(u * u for u in d_tmp)
-        if sxx > 1e-9:
-            slope_tmp = sum(u * y for u, y in zip(d_tmp, dy)) / sxx
-            predictors = ["temp_c"]
+    # Sign convention:
+    #   higher_is_better=True  (throughput): ln(y) = +e_clk * ln(f) - b_tmp * T  (e_clk in [0, 1], b_tmp >= 0)
+    #   higher_is_better=False (latency):    ln(y) = -e_clk * ln(f) + b_tmp * T  (e_clk in [0, 1], b_tmp >= 0)
+    clk_sign = 1.0 if higher_is_better else -1.0
+    tmp_sign = -1.0 if higher_is_better else 1.0
+    max_resid_tmp_per_c = 0.005  # <= 0.5% per C residual thermal effect beyond SM clock droop
 
-    ss_tot = sum(y * y for y in dy)
-    ss_res = sum((dy[i] - slope_clk * d_clk[i] - slope_tmp * d_tmp[i]) ** 2 for i in range(n))
+    e_clk_raw = 0.0
+    e_clk = 0.0
+    clock_slope_clamped = False
+    b_tmp_log = 0.0
+    predictors: list[str] = []
+
+    if use_clk and eff_dof >= 2:
+        sxx = sum(u * u for u in d_lnclk)
+        if sxx > 1e-12:
+            raw_beta = sum(u * y for u, y in zip(d_lnclk, d_lny)) / sxx
+            e_clk_raw = clk_sign * raw_beta
+            e_clk = _clamp(e_clk_raw, 0.0, 1.0)
+            clock_slope_clamped = abs(e_clk - e_clk_raw) > 1e-9
+            predictors.append("clk_sm_mhz")
+
+    # Fit residual temperature effect on clock-adjusted log-residuals so clock and temp do not double-count
+    d_lny_after_clk = [
+        d_lny[i] - (clk_sign * e_clk) * d_lnclk[i] for i in range(n)
+    ]
+    if use_tmp and ((len(predictors) == 1 and eff_dof >= 3) or (len(predictors) == 0 and eff_dof >= 2)):
+        stt = sum(u * u for u in d_tmp)
+        if stt > 1e-9:
+            raw_tmp = sum(u * y for u, y in zip(d_tmp, d_lny_after_clk)) / stt
+            b_tmp_signed = _clamp(tmp_sign * raw_tmp, 0.0, max_resid_tmp_per_c)
+            b_tmp_log = tmp_sign * b_tmp_signed
+            if abs(b_tmp_log) > 1e-12:
+                predictors.append("temp_c")
+
+    ss_tot = sum(y * y for y in d_lny)
+    ss_res = sum(
+        (d_lny[i] - (clk_sign * e_clk) * d_lnclk[i] - b_tmp_log * d_tmp[i]) ** 2
+        for i in range(n)
+    )
     r2 = round(_clamp(1.0 - (ss_res / ss_tot), 0.0, 1.0), 4) if (predictors and ss_tot > 1e-12) else 0.0
 
     adjusted: list[float] = []
     for i in range(n):
         adj = float(ys[i])
-        if "clk_sm_mhz" in predictors and ref_clk is not None and clk_sm[i] is not None:
-            adj -= slope_clk * (float(clk_sm[i]) - ref_clk)
+        if "clk_sm_mhz" in predictors and ref_clk is not None and clk_sm[i] is not None and float(clk_sm[i]) > 0.0:
+            ratio = ref_clk / float(clk_sm[i])
+            if higher_is_better:
+                adj *= ratio ** e_clk
+            else:
+                adj *= (float(clk_sm[i]) / ref_clk) ** e_clk
         if "temp_c" in predictors and ref_tmp is not None and temp_c[i] is not None:
-            adj -= slope_tmp * (float(temp_c[i]) - ref_tmp)
+            adj *= math.exp(-b_tmp_log * (float(temp_c[i]) - ref_tmp))
         adjusted.append(round(max(1e-6, adj), 3))
+
+    mean_y = sum(ys) / float(n) if n > 0 else 0.0
+    slope_clk = (clk_sign * e_clk * (mean_y / ref_clk)) if (ref_clk is not None and ref_clk > 0.0) else 0.0
+    slope_tmp = b_tmp_log * mean_y
 
     def _cv_pct(vals: Sequence[float]) -> float:
         if len(vals) < 2:
@@ -4594,6 +4627,10 @@ def _ols_fit_covariates(
     return {
         "predictors": predictors,
         "within_arm_ols": bool(within_arm),
+        "higher_is_better": bool(higher_is_better),
+        "clock_elasticity_raw": round(e_clk_raw, 4),
+        "clock_elasticity_clamped": round(e_clk, 4),
+        "clock_slope_clamped": bool(clock_slope_clamped),
         "slope_clk_sm_us_per_mhz": round(slope_clk, 5),
         "slope_temp_us_per_c": round(slope_tmp, 5),
         "r2_explained": r2,
@@ -4691,6 +4728,24 @@ def correlate_telemetry(
         vals = [float(s[key]) for s in bucket if s.get(key) is not None and math.isfinite(float(s[key]))]
         return round(sum(vals) / float(len(vals)), 3) if vals else None
 
+    def _classify_sample_throttle(s: Mapping[str, Any]) -> tuple[bool, bool, str]:
+        """Classify sample throttle state into (hard_thermal_or_hw, pure_sw_power_cap, raw_label)."""
+        raw = str(s.get("throttle_reasons") or "").strip()
+        tokens = [
+            tok.strip().upper()
+            for tok in re.split(r"[,+|/\s]+", raw)
+            if tok.strip() and tok.strip().lower() not in ("none", "0", "0x0", "0x0000000000000000")
+        ]
+        if not tokens:
+            if bool(s.get("thermal_throttled")):
+                return True, False, "THERMAL_THROTTLED"
+            return False, False, "None"
+        non_pcap = [t for t in tokens if t != "SW_POWER_CAP"]
+        if non_pcap:
+            return True, False, "+".join(tokens)
+        return False, True, "SW_POWER_CAP"
+
+    sw_pcap_iter_fracs: list[float] = []
     for idx in range(n):
         win = windows[idx]
         if win is not None:
@@ -4710,13 +4765,17 @@ def correlate_telemetry(
         sm_avg = _avg_field(bucket, "clk_sm_mhz")
         mem_avg = _avg_field(bucket, "clk_mem_mhz")
         pwr_avg = _avg_field(bucket, "power_w")
-        thr_any = any(bool(s.get("thermal_throttled")) or str(s.get("throttle_reasons") or "None").lower() not in ("none", "") for s in bucket)
+        b_cls = [_classify_sample_throttle(s) for s in bucket]
+        hard_any = any(c[0] for c in b_cls)
+        pcap_frac = sum(1 for c in b_cls if c[1]) / float(len(bucket))
+        thr_any = hard_any or any(c[1] for c in b_cls)
 
         temp_series.append(t_avg)
         clk_sm_series.append(sm_avg)
         clk_mem_series.append(mem_avg)
         power_series.append(pwr_avg)
-        thr_series.append(1.0 if thr_any else 0.0)
+        thr_series.append(1.0 if hard_any else 0.0)
+        sw_pcap_iter_fracs.append(pcap_frac)
         aligned.append({
             "iter": idx,
             "latency_us": round(latencies[idx], 3),
@@ -4726,9 +4785,17 @@ def correlate_telemetry(
             "clk_mem_mhz": mem_avg,
             "power_w": pwr_avg,
             "throttled": thr_any,
+            "hard_throttled": hard_any,
+            "sw_power_cap_pct": round(pcap_frac * 100.0, 1),
         })
 
-    ols = _ols_fit_covariates(latencies, clk_sm_series, temp_series, arm_labels=eff_arms)
+    ols = _ols_fit_covariates(
+        latencies,
+        clk_sm_series,
+        temp_series,
+        arm_labels=eff_arms,
+        higher_is_better=higher_is_better,
+    )
     adj_lats = ols["clock_adjusted_latencies_us"]
     adj_gain = _compute_gain(adj_lats)
 
@@ -4771,11 +4838,29 @@ def correlate_telemetry(
     all_widths = [int(s["pcie_link_width"]) for s in samples if s.get("pcie_link_width") is not None]
     all_wmax = [int(s["pcie_link_width_max"]) for s in samples if s.get("pcie_link_width_max") is not None]
     all_pstates = [int(s["pstate"]) for s in active_samples if s.get("pstate") is not None]
-    thr_events = [
-        str(s.get("throttle_reasons"))
-        for s in active_samples
-        if bool(s.get("thermal_throttled")) or str(s.get("throttle_reasons") or "None").lower() not in ("none", "")
-    ]
+    hard_thr_events: list[str] = []
+    sw_pcap_events: list[str] = []
+    for s in active_samples:
+        is_hard, is_pcap, lbl = _classify_sample_throttle(s)
+        if is_hard:
+            hard_thr_events.append(lbl)
+        elif is_pcap:
+            sw_pcap_events.append(lbl)
+    thr_events = hard_thr_events + sw_pcap_events
+
+    sw_pcap_pct_by_arm: dict[str, float] | None = None
+    sw_pcap_balanced: bool | None = None
+    sw_pcap_imbalance_pct: float = 0.0
+    if eff_arms is not None and "off" in eff_arms and "on" in eff_arms:
+        off_pc = [f for f, a in zip(sw_pcap_iter_fracs, eff_arms) if a == "off"]
+        on_pc = [f for f, a in zip(sw_pcap_iter_fracs, eff_arms) if a == "on"]
+        if off_pc and on_pc:
+            off_pct = round(100.0 * sum(off_pc) / float(len(off_pc)), 1)
+            on_pct = round(100.0 * sum(on_pc) / float(len(on_pc)), 1)
+            sw_pcap_pct_by_arm = {"off": off_pct, "on": on_pct}
+            sw_pcap_imbalance_pct = round(abs(on_pct - off_pct), 1)
+            if sw_pcap_events:
+                sw_pcap_balanced = sw_pcap_imbalance_pct < 15.0
 
     # Measure downward SM clock sag after peak boost so idle->boost ramps never trigger false throttle alerts.
     if len(all_clks) >= 2:
@@ -4787,15 +4872,53 @@ def correlate_telemetry(
     temp_rise_c = (max(all_temps) - min(all_temps)) if len(all_temps) >= 2 else 0.0
     max_corr = max((abs(float(v)) for v in corrs.values() if v is not None), default=0.0)
 
+    clk_r = corrs.get("clk_sm_mhz_r")
+    conservative_powercap_clk_sag = False
+    if (
+        not parametric_sweep
+        and not hard_thr_events
+        and eff_arms is not None
+        and "off" in eff_arms
+        and "on" in eff_arms
+        and raw_gain is not None
+        and raw_gain > 0.0
+        and adj_gain is not None
+        and adj_gain >= 0.90 * raw_gain
+        and clk_r is not None
+    ):
+        # Faster candidate arm drawing higher utilization under a fixed power cap naturally
+        # pulls SM boost clocks slightly lower (anti-favoring correlation: ON won DESPITE
+        # lower SM clock, so clock sag did not inflate the speedup).
+        off_c_tmp = [c for c, a in zip(clk_sm_series, eff_arms) if a == "off" and c is not None]
+        on_c_tmp = [c for c, a in zip(clk_sm_series, eff_arms) if a == "on" and c is not None]
+        if off_c_tmp and on_c_tmp:
+            on_slower_clk = (sum(on_c_tmp) / len(on_c_tmp)) < (sum(off_c_tmp) / len(off_c_tmp))
+            anti_favoring_r = (float(clk_r) <= -0.5) if higher_is_better else (float(clk_r) >= 0.5)
+            if on_slower_clk and anti_favoring_r:
+                conservative_powercap_clk_sag = True
+
     confound_reasons: list[str] = []
-    if thr_events:
-        confound_reasons.append(f"Thermal/power throttling observed ({sorted(set(thr_events))[:3]}).")
-    if clk_drop_pct >= 5.0 and max_corr >= 0.65:
+    if hard_thr_events:
+        confound_reasons.append(f"Thermal/HW throttling observed ({sorted(set(hard_thr_events))[:3]}).")
+    if sw_pcap_events and sw_pcap_balanced is False and sw_pcap_pct_by_arm is not None:
+        confound_reasons.append(
+            f"Asymmetric SW_POWER_CAP between arms (off={sw_pcap_pct_by_arm['off']:.1f}%, "
+            f"on={sw_pcap_pct_by_arm['on']:.1f}%, delta={sw_pcap_imbalance_pct:.1f} pp)."
+        )
+    if clk_drop_pct >= 5.0 and max_corr >= 0.65 and not conservative_powercap_clk_sag:
         confound_reasons.append(f"SM clock sagged {clk_drop_pct:.1f}% correlating strongly with latency (|r|={max_corr:.2f}).")
     if temp_rise_c >= 8.0 and corrs["temp_c_r"] is not None and abs(corrs["temp_c_r"]) >= 0.65:
         confound_reasons.append(f"GPU temp rose +{temp_rise_c:.1f} C (r={corrs['temp_c_r']:+.2f}).")
     if not parametric_sweep and raw_gain is not None and adj_gain is not None:
-        if abs(raw_gain - adj_gain) >= 1.5 and (ols["r2_explained"] >= 0.35 or clk_drop_pct >= 5.0):
+        gain_shift = abs(raw_gain - adj_gain)
+        material_rel_shift = gain_shift >= 0.25 * max(1.0, abs(raw_gain))
+        conservative_underestimate = conservative_powercap_clk_sag and adj_gain >= raw_gain
+        if (
+            not conservative_underestimate
+            and gain_shift >= 1.5
+            and (material_rel_shift or clk_drop_pct >= 5.0)
+            and (ols["r2_explained"] >= 0.35 or clk_drop_pct >= 5.0)
+        ):
             confound_reasons.append(
                 f"Covariate adjustment shifts gain from {raw_gain:+.2f}% to {adj_gain:+.2f}% (R2={ols['r2_explained']:.2f})."
             )
@@ -4804,7 +4927,7 @@ def correlate_telemetry(
         on_clks = [c for c, a in zip(clk_sm_series, eff_arms) if a == "on" and c is not None]
         if off_clks and on_clks:
             moff_c, mon_c = sum(off_clks) / len(off_clks), sum(on_clks) / len(on_clks)
-            if abs(moff_c - mon_c) / max(1.0, max(moff_c, mon_c)) >= 0.05:
+            if abs(moff_c - mon_c) / max(1.0, max(moff_c, mon_c)) >= 0.05 and not conservative_powercap_clk_sag:
                 confound_reasons.append(
                     f"Arm clock mismatch between OFF ({moff_c:.0f} MHz) and ON ({mon_c:.0f} MHz)."
                 )
@@ -4892,6 +5015,10 @@ def correlate_telemetry(
             "max_host_swap_used_kb": max_host_swap,
             "max_host_swap_delta_kb": max_host_delta,
             "throttled_sample_count": len(thr_events),
+            "hard_throttle_sample_count": len(hard_thr_events),
+            "sw_power_cap_sample_count": len(sw_pcap_events),
+            "sw_power_cap_pct_by_arm": sw_pcap_pct_by_arm,
+            "sw_power_cap_balanced": sw_pcap_balanced,
         },
         "recommendations": recs,
         "aligned_iterations": aligned,

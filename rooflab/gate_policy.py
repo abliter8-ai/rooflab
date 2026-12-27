@@ -19,6 +19,7 @@ from typing import Any, Mapping, Sequence
 
 __all__ = [
     "DEFAULT_GATE_POLICY",
+    "RELEASE_GATE_POLICY",
     "GatePolicy",
     "GateVerdictResult",
     "evaluate_gate_verdict",
@@ -42,12 +43,14 @@ class GatePolicy:
     require_zero_majflt: bool = True
     require_real_warmup: bool = True
     min_warmup_tokens: int = 128
+    require_noise_floor: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
 DEFAULT_GATE_POLICY = GatePolicy()
+RELEASE_GATE_POLICY = GatePolicy(require_noise_floor=True)
 
 
 @dataclass(frozen=True)
@@ -149,8 +152,11 @@ def evaluate_gate_verdict(
     if not ci_pos:
         reasons.append(f"CI_INCLUDES_ZERO (ci_low={ci_low_pct})")
 
-    floor_ok = noise_floor_pct is None or mean_d > float(noise_floor_pct)
-    if not floor_ok:
+    floor_missing = bool(policy.require_noise_floor and noise_floor_pct is None)
+    if floor_missing:
+        reasons.append("MISSING_NOISE_FLOOR (run rooflab stats aa first)")
+    floor_ok = (not floor_missing) and (noise_floor_pct is None or mean_d > float(noise_floor_pct))
+    if not floor_missing and not floor_ok:
         reasons.append(f"BELOW_NOISE_FLOOR ({mean_d:.3f}% <= {noise_floor_pct}%)")
 
     min_delta_ok = mean_d >= min_delta
@@ -170,6 +176,8 @@ def evaluate_gate_verdict(
         return GateVerdictResult(False, "PARITY_FAIL", tuple(reasons), True, p_ok)
     if any(r.startswith(("SWAP_", "MAJFLT_", "WARMUP_")) for r in reasons):
         return GateVerdictResult(False, "HYGIENE_FAIL", tuple(reasons), False, p_ok)
+    if floor_missing and all(r.startswith("MISSING_NOISE_FLOOR") for r in reasons):
+        return GateVerdictResult(False, "NEEDS_AA_CALIBRATION", tuple(reasons), False, p_ok)
 
     falsifiable = (int(n_pairs) >= int(policy.min_pairs)) and (mean_d < min_delta or not p_ok)
     return GateVerdictResult(False, "NEUTRAL_OR_UNDERPOWERED", tuple(reasons), falsifiable, p_ok)

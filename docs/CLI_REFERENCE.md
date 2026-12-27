@@ -295,8 +295,10 @@ Flags: `--max-tensors N` (default `16`), `--sample-bytes N` (default `262144`), 
 
 ---
 
-### `stats` -- Statistical Gate, Balanced Schedules & Noise Calibration
-- `rooflab stats ab --off "10.80,10.85,10.84" --on "12.40,12.50,12.48" [--orders AB,BA,AB] [--lower-is-better] [--noise-floor F] [--md]`
+### `stats` -- Statistical Gate, Balanced Schedules, Spec Decomposition, Non-Inferiority & Noise Calibration
+- `rooflab stats ab --off "10.80,10.85,10.84" --on "12.40,12.50,12.48" [--orders AB,BA,AB] [--lower-is-better] [--noise-floor F] [--release-policy] [--md]`
+- `rooflab stats spec-decompose --step-ms "10.0,10.05" --accepted "3.5,3.4,1.8,1.9" [--domains code,code,prose,prose] [--measured-tps 345.0 --validate-domain code --strict]`
+- `rooflab stats non-inferiority --n-total 400 --n-stock-only 1 --n-cand-only 2 --margin-pp 1.0 [--strict]` (or `--stock-correct 1,1,0,... --cand-correct 1,1,1,...`)
 - `rooflab stats schedule --pairs 4 --start-with AB`
 - `rooflab stats position-bias --deltas "..." --orders "AB,BA,BA,AB"`
 - `rooflab stats aa --values "24.10,24.02,24.18,24.08,24.15,24.05"`
@@ -447,7 +449,7 @@ rooflab export-patches --repo /path/to/llama.cpp --out ./patches --base e300919
 | `gate` | End-to-end binary hash, host quiescence (`VOID_NOISE`), native zero-sudo `perf_event_open(2)`, observer-overhead check, `AB/BA/BA/AB`, parity, `majflt`, and stats gate | `rooflab gate --label M6 --kill-switch ORION_DISABLE_M6_Q40_MMVQ --cmd "..." --check-parity` |
 | `test-shard` | Parallel crash-isolated `test-backend-ops` runner (`CPU` sharded, `GPU` serial) | `rooflab test-shard ./build/bin/test-backend-ops --backend CPU --workers 6` |
 | `perf` | `perf stat` / native `PerfEventOpenCollector` (`uncore_imc`, `power` RAPL) / host quiescence, funnel config, `context-ladder`, `prefill-sweep`, `page-cache`, `majflt` | `rooflab perf page-cache --model-gib 19.5 --strict` |
-| `doe` | Morris OAT screening and Taguchi `L4/L8/L9/L16` plans | `rooflab doe taguchi --preset strix-halo-uma` |
+| `doe` | Morris OAT screening, Taguchi `L4/L8/L9/L16`, and folded Plackett-Burman (`pb`) binary patch screening (`PB12/20/24/48`) | `rooflab doe pb --factors p0,p1,p2` |
 | `domain` | Domain prompt suites (`code_edit`, `german_prose`, `json_agent`, `long_rag`) & self-distillation | `rooflab domain list` |
 | `cuda-bench` | Export `orion_nvbench_lite.cuh`, compute occupancy (`blocks_per_sm`/`regs`/`smem`/`threads` limiters across `sm_61..sm_120`), parse `ptxas`, audit SASS (`ptxas 12.8` `CALL.REL.NOINC` micro-outline vs real ABI call separation), run `layer-probe`, ingest atlas, or benchmark `ozaki-fp64` CRT vs native FP64 | `rooflab cuda-bench sass-audit ./libggml-cuda.so --arch sm_86` |
 | `evolve` | MAP-Elites kernel evolution archive (`init`, `record`, `select`, `status`) | `rooflab evolve status archive.json` |

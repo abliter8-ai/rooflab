@@ -1368,6 +1368,15 @@ def _check_nvidia_gpus(
             width_down = p_width_max is not None and p_width < p_width_max
             gen_down = p_gen_max is not None and p_gen < p_gen_max
             abs_low = (p_width_max is None and p_width < 8) or (p_gen_max is None and p_gen <= 1)
+            gpu_util_pcie = _to_float(merged.get("gpu_util_pct"))
+            idle_pcie_gen_save = (
+                (not width_down)
+                and (p_width >= 8)
+                and (
+                    (ps is not None and ps >= 5)
+                    or (ps is None and gpu_util_pcie is not None and gpu_util_pcie < 5.0)
+                )
+            )
             if width_down or (p_width_max is None and p_width < 8):
                 checks.append(
                     _make_check(
@@ -1380,6 +1389,21 @@ def _check_nvidia_gpus(
                         fix_cmd="Check primary x16 slot seating, bifurcation, and riser cable; verify nvidia-smi -q -d PCIE.",
                     )
                 )
+            elif (gen_down or abs_low) and idle_pcie_gen_save:
+                idle_tag = f"idle {ps_lbl}" if ps_lbl else "idle"
+                checks.append(
+                    _make_check(
+                        f"{pfx}_pcie_link",
+                        status="PASS",
+                        category="pcie_bus",
+                        title=f"{tag} PCIe link gen/width",
+                        measured=f"{measured} ({idle_tag} ASPM power-save)",
+                        detail=(
+                            f"PCIe lane width is full (x{p_width}); Gen{p_gen} downclock in {idle_tag} "
+                            "is normal PCIe ASPM power-saving and steps up to max Gen under active CUDA load."
+                        ),
+                    )
+                )
             elif gen_down or abs_low:
                 checks.append(
                     _make_check(
@@ -1388,7 +1412,7 @@ def _check_nvidia_gpus(
                         category="pcie_bus",
                         title=f"{tag} PCIe link gen/width",
                         measured=measured,
-                        detail="PCIe link generation is below max (may be idle ASPM downclock or BIOS Gen limit).",
+                        detail="PCIe link generation is below max under active state (BIOS Gen limit or riser downgrade).",
                         fix_cmd="Re-check link gen under active GPU load or set PCIe Link Speed in BIOS (disable ASPM for server).",
                     )
                 )
@@ -1415,7 +1439,7 @@ def _check_nvidia_gpus(
             pct_tpot = 100.0 * vocab_d2h_us / max(1.0, float(ref_tpot_us))
             d2h_measured = f"~{vocab_d2h_us:.1f} us ({pct_tpot:.1f}% of {ref_tpot_us:.0f} us TPOT @ {vocab_n} vocab, {bw_d2h:.2f} GB/s)"
             has_explicit_vocab = merged.get("vocab_size") is not None
-            if (width_down or gen_down or abs_low or has_explicit_vocab) and pct_tpot > 3.0:
+            if (width_down or ((gen_down or abs_low) and not idle_pcie_gen_save) or has_explicit_vocab) and pct_tpot > 3.0:
                 checks.append(
                     _make_check(
                         f"{pfx}_vocab_d2h",

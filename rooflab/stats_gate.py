@@ -659,18 +659,21 @@ def analyze_paired_ab(
         # For small exploratory pair counts (n=2..5), still forbid losses inside STAT_WIN
         eff_max_p_perm = 2.0 / float(1 << n)
 
+    require_nf = bool(policy is not None and getattr(policy, "require_noise_floor", False))
     if confound_warning:
         verdict = "VOID_CONFOUND"
     elif drift_warning:
         verdict = "DRIFT_CONTAMINATED"
+    elif t_hi < 0.0 and (noise_floor_pct is None or abs(mean_d) > noise_floor_pct):
+        verdict = "STAT_REGRESSION"
+    elif require_nf and noise_floor_pct is None:
+        verdict = "NEEDS_AA_CALIBRATION"
     elif (
         t_lo > 0.0
         and (noise_floor_pct is None or mean_d > noise_floor_pct)
         and p_perm_passes(perm_p, max_p_perm=eff_max_p_perm)
     ):
         verdict = "STAT_WIN"
-    elif t_hi < 0.0 and (noise_floor_pct is None or abs(mean_d) > noise_floor_pct):
-        verdict = "STAT_REGRESSION"
     else:
         verdict = "NEUTRAL_OR_UNDERPOWERED"
 
@@ -2468,6 +2471,196 @@ def check_first_arm_position_bias(
             if imbalance_contam
             else ("Position effect detected but cancelled by balanced 50/50 schedule." if bias_warn else "Position effect within threshold.")
         ),
+    }
+
+
+def decompose_spec_throughput(
+    step_times_ms: Sequence[float],
+    accepted_tokens_per_step: Sequence[float],
+    *,
+    domain_labels: Sequence[str] | None = None,
+    alpha: float = 0.05,
+) -> dict[str, Any]:
+    """Decompose speculative decoding throughput into hardware step time and prompt acceptance.
+
+    Separates hardware-level latency per verification step (t_step_ms, low variance across few runs)
+    from prompt-level accepted tokens per step (tau, high variance across prompts/domains, cheap to
+    count across hundreds of prompts without stopwatch timing). Predicts tps = 1000 * tau / t_step_ms
+    with per-domain 95% confidence intervals (Kalibera & Jones hierarchical variance principle).
+    """
+    steps = _as_finite_float_list(step_times_ms, "step_times_ms", min_len=1, strictly_positive=True)
+    taus = _as_finite_float_list(
+        accepted_tokens_per_step, "accepted_tokens_per_step", min_len=2, strictly_positive=True
+    )
+    if domain_labels is not None and len(domain_labels) != len(taus):
+        raise ValueError("domain_labels length must match accepted_tokens_per_step")
+
+    t_mean = _mean(steps)
+    t_sem = (_std(steps, ddof=1) / math.sqrt(len(steps))) if len(steps) >= 2 else 0.0
+
+    def _summarize_group(vals: Sequence[float]) -> dict[str, Any]:
+        n = len(vals)
+        m_tau = _mean(vals)
+        sd_tau = _std(vals, ddof=1) if n >= 2 else 0.0
+        sem_tau = (sd_tau / math.sqrt(n)) if n >= 2 else 0.0
+        t_crit_val = t_critical(n - 1, alpha=alpha) if n >= 2 else 0.0
+        tau_lo = max(1e-6, m_tau - t_crit_val * sem_tau)
+        tau_hi = m_tau + t_crit_val * sem_tau
+        tps_mean = (1000.0 * m_tau) / t_mean
+        rel_var = ((sem_tau / m_tau) ** 2 if m_tau > 0 else 0.0) + ((t_sem / t_mean) ** 2 if t_mean > 0 else 0.0)
+        tps_se = tps_mean * math.sqrt(rel_var)
+        tps_lo = max(0.0, tps_mean - t_crit_val * tps_se) if n >= 2 else tps_mean
+        tps_hi = tps_mean + t_crit_val * tps_se if n >= 2 else tps_mean
+        return {
+            "n_prompts": n,
+            "tau_mean": round(m_tau, 4),
+            "tau_std": round(sd_tau, 4),
+            "tau_ci_low": round(tau_lo, 4),
+            "tau_ci_high": round(tau_hi, 4),
+            "predicted_tps": round(tps_mean, 2),
+            "tps_ci_low": round(tps_lo, 2),
+            "tps_ci_high": round(tps_hi, 2),
+        }
+
+    overall = _summarize_group(taus)
+    by_domain: dict[str, dict[str, Any]] = {}
+    if domain_labels is not None:
+        groups: dict[str, list[float]] = {}
+        for d_lbl, tv in zip(domain_labels, taus):
+            groups.setdefault(str(d_lbl), []).append(tv)
+        for d_lbl in sorted(groups):
+            by_domain[d_lbl] = _summarize_group(groups[d_lbl])
+
+    return {
+        "t_step_ms_mean": round(t_mean, 4),
+        "t_step_ms_sem": round(t_sem, 4),
+        "n_step_samples": len(steps),
+        "overall": overall,
+        "by_domain": by_domain,
+    }
+
+
+def validate_spec_decomposition(
+    predicted_tps: float,
+    measured_tps: float,
+    *,
+    max_rel_err_pct: float = 10.0,
+) -> dict[str, Any]:
+    """Validate decomposed speculative throughput prediction against a live measured run."""
+    pred = float(predicted_tps)
+    meas = float(measured_tps)
+    if not (math.isfinite(pred) and math.isfinite(meas) and pred > 0.0 and meas > 0.0):
+        raise ValueError("predicted_tps and measured_tps must be finite and > 0")
+    rel_err_pct = abs(pred - meas) / meas * 100.0
+    return {
+        "predicted_tps": round(pred, 2),
+        "measured_tps": round(meas, 2),
+        "rel_err_pct": round(rel_err_pct, 2),
+        "max_rel_err_pct": round(float(max_rel_err_pct), 2),
+        "passed": bool(rel_err_pct <= float(max_rel_err_pct)),
+    }
+
+
+def paired_non_inferiority_test(
+    *,
+    stock_correct: Sequence[bool | int] | None = None,
+    cand_correct: Sequence[bool | int] | None = None,
+    n_total: int | None = None,
+    n_stock_only: int | None = None,
+    n_cand_only: int | None = None,
+    margin_pp: float = 1.0,
+    alpha: float = 0.05,
+) -> dict[str, Any]:
+    """Paired question-level non-inferiority test (Miller 2024) for quality claims.
+
+    Tests whether candidate accuracy is non-inferior to stock within pre-specified ``margin_pp``
+    (in percentage points, e.g. 1.0 pp) using discordant question pairs:
+      b = stock correct & candidate wrong (n_stock_only)
+      c = stock wrong & candidate correct (n_cand_only)
+    Pass criterion: two-sided (1 - alpha) CI lower bound > -margin_pp.
+    """
+    if stock_correct is not None and cand_correct is not None:
+        if len(stock_correct) != len(cand_correct) or len(stock_correct) < 2:
+            raise ValueError("stock_correct and cand_correct must have equal length >= 2")
+        n = len(stock_correct)
+        b = sum(1 for s, c in zip(stock_correct, cand_correct) if bool(s) and not bool(c))
+        c = sum(1 for s, c in zip(stock_correct, cand_correct) if (not bool(s)) and bool(c))
+    elif n_total is not None and n_stock_only is not None and n_cand_only is not None:
+        n = int(n_total)
+        b = int(n_stock_only)
+        c = int(n_cand_only)
+        if n < 2 or b < 0 or c < 0 or (b + c) > n:
+            raise ValueError("Invalid discordant counts for paired_non_inferiority_test")
+    else:
+        raise ValueError("Provide either (stock_correct, cand_correct) or (n_total, n_stock_only, n_cand_only)")
+
+    margin = float(margin_pp)
+    if not math.isfinite(margin) or margin <= 0.0:
+        raise ValueError("margin_pp must be finite and > 0")
+
+    diff = (c - b) / float(n)
+    var_d = max(0.0, ((b + c) / float(n)) - (diff * diff))
+    se_diff = math.sqrt(var_d / float(n))
+    z_crit = abs(_norm_ppf(alpha / 2.0))
+    diff_pp = diff * 100.0
+    se_pp = se_diff * 100.0
+    half_w_pp = z_crit * se_pp
+    ci_lo_pp = diff_pp - half_w_pp
+    ci_hi_pp = diff_pp + half_w_pp
+
+    disc_rate = (b + c) / float(n)
+    req_n = int(math.ceil((z_crit * z_crit * disc_rate) / ((margin / 100.0) ** 2))) if disc_rate > 0.0 else 0
+
+    return {
+        "n_prompts": n,
+        "n_stock_only_correct": b,
+        "n_cand_only_correct": c,
+        "n_discordant": b + c,
+        "discordant_rate_pct": round(disc_rate * 100.0, 2),
+        "diff_pp": round(diff_pp, 2),
+        "se_pp": round(se_pp, 3),
+        "ci_low_pp": round(ci_lo_pp, 2),
+        "ci_high_pp": round(ci_hi_pp, 2),
+        "margin_pp": round(margin, 2),
+        "non_inferior": bool(ci_lo_pp > -margin),
+        "required_prompts_for_margin": req_n,
+    }
+
+
+def summarize_decode_energy_window(
+    power_samples_w: Sequence[float],
+    duration_s: float,
+    total_tokens: int,
+    *,
+    warmup_runs_dropped: int = 1,
+    nvml_abs_error_pct: float = 5.0,
+    min_reportable_delta_pct: float = 1.0,
+    baseline_j_per_tok: float | None = None,
+) -> dict[str, Any]:
+    """Summarize decode-only energy (J/token) with NVML +/-5% absolute uncertainty bounds (Yang et al. 2023)."""
+    pwrs = _as_finite_float_list(power_samples_w, "power_samples_w", min_len=1, strictly_positive=True)
+    dur = float(duration_s)
+    toks = int(total_tokens)
+    if not math.isfinite(dur) or dur <= 0.0 or toks <= 0:
+        raise ValueError("duration_s and total_tokens must be positive")
+    mean_w = _mean(pwrs)
+    energy_j = mean_w * dur
+    j_per_tok = energy_j / float(toks)
+    delta_pct: float | None = None
+    delta_reportable: bool | None = None
+    if baseline_j_per_tok is not None and float(baseline_j_per_tok) > 0.0:
+        delta_pct = round(((float(baseline_j_per_tok) - j_per_tok) / float(baseline_j_per_tok)) * 100.0, 2)
+        delta_reportable = abs(delta_pct) >= float(min_reportable_delta_pct)
+    return {
+        "decode_power_mean_w": round(mean_w, 2),
+        "decode_duration_s": round(dur, 4),
+        "decode_energy_j": round(energy_j, 2),
+        "total_tokens": toks,
+        "j_per_tok": round(j_per_tok, 5),
+        "nvml_abs_error_pct": round(float(nvml_abs_error_pct), 1),
+        "warmup_runs_dropped": int(warmup_runs_dropped),
+        "delta_vs_baseline_pct": delta_pct,
+        "delta_reportable": delta_reportable,
     }
 
 
