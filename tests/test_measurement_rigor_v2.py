@@ -479,6 +479,47 @@ class TestMeasurementRigorV2(unittest.TestCase):
             self.assertEqual(rc_bad, 2)
             self.assertFalse(an_bad["additivity_check"]["additive_ok"])
 
+    # --- Regression guard for cross-OS Windows mode on Linux AMD hosts ---
+    def test_detect_host_hardware_windows_mode_ignores_linux_drm_sysfs(self) -> None:
+        from rooflab.roofline_probe import _profile_from_detected_host, detect_host_hardware
+
+        fake_win = {
+            "cpu_model": "AMD Ryzen AI Max+ 395 w/ Radeon 8060S",
+            "physical_cores": 16,
+            "logical_cpus": 32,
+            "cpu_isa": ["AVX2"],
+            "ram_total_mib": 131072,
+            "ram_available_mib": 100000,
+            "commit_limit_mib": 131072,
+            "commit_used_mib": 20000,
+            "swap_used_mib": 0,
+            "power_plan": "high_performance",
+            "display_adapters": [
+                {
+                    "vendor": "AMD",
+                    "name": "AMD Radeon 8060S Graphics",
+                    "arch": "gfx1151",
+                    "pci_device_id": "0x1586",
+                    "is_uma": True,
+                    "vram_total_mib": 512,
+                    "vram_used_mib": None,
+                    "vram_free_mib": None,
+                    "gtt_total_mib": None,
+                    "gtt_used_mib": None,
+                    "gtt_free_mib": None,
+                }
+            ],
+        }
+        host = detect_host_hardware(
+            system_name="Windows",
+            which_fn=lambda _: None,
+            windows_probe_fn=lambda: fake_win,
+        )
+        self.assertEqual(len(host["gpus"]), 1)
+        self.assertIsNone(host["gpus"][0].get("gtt_total_mib"))
+        prof, _ = _profile_from_detected_host(host)
+        self.assertEqual(prof.gpu_vram_mib, 512 + 65536)
+
 
 if __name__ == "__main__":
     unittest.main()

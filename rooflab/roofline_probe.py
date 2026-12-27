@@ -958,7 +958,7 @@ def detect_host_hardware(
 
     # --- Lightweight AMD sysfs probe (VRAM + GTT total/used/free without allocating GPU context) ---
     amd_indices: list[int] = []
-    if drm_base.exists():
+    if not is_win_mode and drm_base.exists():
         for card in sorted(drm_base.glob("card[0-9]*/device")):
             vendor_f = card / "vendor"
             if vendor_f.exists() and vendor_f.read_text(encoding="utf-8", errors="ignore").strip().lower() == "0x1002":

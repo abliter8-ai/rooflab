@@ -20,7 +20,10 @@ from rooflab.optimize import (
     read_gguf_model_geometry,
     solve_coupled_optimum,
 )
-from tests.test_hw_probe import _make_synthetic_silicon_profile
+try:
+    from test_hw_probe import _make_synthetic_silicon_profile
+except ImportError:
+    from tests.test_hw_probe import _make_synthetic_silicon_profile
 
 
 def _make_p52_silicon(*, shared_tdp: bool = False, hard_thermal_fault: bool = False) -> dict[str, Any]:

@@ -970,76 +970,80 @@ def sample_telemetry() -> dict[str, Any]:
                     snap["gpu_vram_used_mib"] = _f(cols[4])
         except Exception:
             pass
-    if snap["gpu_power_w"] is None and snap["gpu_clock_sm_mhz"] is None and Path("/sys/class/drm").exists():
-        # Unprivileged AMD DRM/hwmon fallback (note: hwmon power1_average on APUs is PPT socket package power)
+    has_nvidia_gpu = snap["gpu_power_w"] is not None or snap["gpu_clock_sm_mhz"] is not None
+    if Path("/sys/class/drm").exists():
+        def _read_sysfs_int(path: Path) -> int | None:
+            try:
+                return int(path.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                return None
+
+        # Unprivileged AMD DRM/hwmon telemetry (note: hwmon power1_average on APUs is PPT socket package power).
+        # On hybrid AMD APU + NVIDIA dGPU hosts, keep NVIDIA primary gpu_* fields intact while still
+        # capturing AMD APU socket_power_w / throttle_residency metrics.
         for card_dir in sorted(Path("/sys/class/drm").glob("card[0-9]*")):
             if "-" in card_dir.name:
                 continue
             dev_dir = card_dir / "device"
             try:
                 vendor = (dev_dir / "vendor").read_text(encoding="utf-8").strip().lower()
-            except Exception:
+            except OSError:
                 continue
             if vendor != "0x1002":
                 continue
-            try:
-                vram_b = int((dev_dir / "mem_info_vram_used").read_text(encoding="utf-8").strip())
-                snap["gpu_vram_used_mib"] = round(vram_b / (1024.0 * 1024.0), 2)
-            except Exception:
-                pass
-            try:
-                gtt_b = int((dev_dir / "mem_info_gtt_used").read_text(encoding="utf-8").strip())
-                snap["gpu_gtt_used_mib"] = round(gtt_b / (1024.0 * 1024.0), 2)
-            except Exception:
-                pass
-            try:
-                snap["gpu_busy_percent"] = int((dev_dir / "gpu_busy_percent").read_text(encoding="utf-8").strip())
-            except Exception:
-                pass
-            try:
-                for line in (dev_dir / "pp_dpm_mclk").read_text(encoding="utf-8").splitlines():
+            if not has_nvidia_gpu:
+                vram_b = _read_sysfs_int(dev_dir / "mem_info_vram_used")
+                if vram_b is not None:
+                    snap["gpu_vram_used_mib"] = round(vram_b / (1024.0 * 1024.0), 2)
+                gtt_b = _read_sysfs_int(dev_dir / "mem_info_gtt_used")
+                if gtt_b is not None:
+                    snap["gpu_gtt_used_mib"] = round(gtt_b / (1024.0 * 1024.0), 2)
+                busy_pct = _read_sysfs_int(dev_dir / "gpu_busy_percent")
+                if busy_pct is not None:
+                    snap["gpu_busy_percent"] = busy_pct
+                try:
+                    mclk_lines = (dev_dir / "pp_dpm_mclk").read_text(encoding="utf-8").splitlines()
+                except OSError:
+                    mclk_lines = []
+                for line in mclk_lines:
                     if "*" in line and "Mhz" in line:
                         m_tok = line.split(":", 1)[-1].split("Mhz")[0].strip()
-                        snap["gpu_clock_mem_mhz"] = round(float(m_tok), 2)
-                        break
-            except Exception:
-                pass
-            hwmon_dir = dev_dir / "hwmon"
-            if hwmon_dir.exists():
-                for mon in sorted(hwmon_dir.glob("hwmon*")):
-                    try:
-                        fq = int((mon / "freq1_input").read_text(encoding="utf-8").strip())
-                        snap["gpu_clock_sm_mhz"] = round(fq / 1_000_000.0, 2)
-                    except Exception:
-                        pass
-                    try:
-                        tp = int((mon / "temp1_input").read_text(encoding="utf-8").strip())
-                        snap["gpu_temp_c"] = round(tp / 1000.0, 1)
-                    except Exception:
-                        pass
-                    for pfile in ("power1_average", "power1_input"):
                         try:
-                            pw = int((mon / pfile).read_text(encoding="utf-8").strip())
-                            snap["gpu_power_w"] = round(pw / 1_000_000.0, 2)
-                            break
-                        except Exception:
-                            pass
-                    break
+                            snap["gpu_clock_mem_mhz"] = round(float(m_tok), 2)
+                        except ValueError:
+                            continue
+                        break
+                hwmon_dir = dev_dir / "hwmon"
+                if hwmon_dir.exists():
+                    for mon in sorted(hwmon_dir.glob("hwmon*")):
+                        fq = _read_sysfs_int(mon / "freq1_input")
+                        if fq is not None:
+                            snap["gpu_clock_sm_mhz"] = round(fq / 1_000_000.0, 2)
+                        tp = _read_sysfs_int(mon / "temp1_input")
+                        if tp is not None:
+                            snap["gpu_temp_c"] = round(tp / 1000.0, 1)
+                        for pfile in ("power1_average", "power1_input"):
+                            pw = _read_sysfs_int(mon / pfile)
+                            if pw is not None:
+                                snap["gpu_power_w"] = round(pw / 1_000_000.0, 2)
+                                break
+                        break
             gm = read_amd_gpu_metrics(dev_dir / "gpu_metrics")
             if gm is not None:
                 snap["amd_gpu_metrics_version"] = gm.get("metrics_version")
                 snap["gpu_temp_gfx_c"] = gm.get("temperature_gfx_c")
                 snap["gpu_temp_soc_c"] = gm.get("temperature_soc_c")
-                if snap["gpu_temp_c"] is None:
-                    snap["gpu_temp_c"] = gm.get("temperature_gfx_c") or gm.get("temperature_soc_c")
+                if not has_nvidia_gpu:
+                    if snap["gpu_temp_c"] is None:
+                        snap["gpu_temp_c"] = gm.get("temperature_gfx_c") or gm.get("temperature_soc_c")
+                    if gm.get("gfxclk_mhz") is not None:
+                        snap["gpu_clock_sm_mhz"] = gm.get("gfxclk_mhz")
+                    if gm.get("uclk_mhz") is not None:
+                        snap["gpu_clock_mem_mhz"] = gm.get("uclk_mhz")
+                    if snap["gpu_power_w"] is None and gm.get("socket_power_w") is not None:
+                        snap["gpu_power_w"] = gm.get("socket_power_w")
                 if snap["cpu_temp_c"] is None:
                     snap["cpu_temp_c"] = gm.get("temperature_soc_c")
-                if gm.get("gfxclk_mhz") is not None:
-                    snap["gpu_clock_sm_mhz"] = gm.get("gfxclk_mhz")
-                if gm.get("uclk_mhz") is not None:
-                    snap["gpu_clock_mem_mhz"] = gm.get("uclk_mhz")
-                if snap["gpu_power_w"] is None and gm.get("socket_power_w") is not None:
-                    snap["gpu_power_w"] = gm.get("socket_power_w")
                 snap["socket_power_w"] = gm.get("socket_power_w")
                 snap["apu_power_w"] = gm.get("apu_power_w")
                 snap["gfx_power_w"] = gm.get("gfx_power_w")

@@ -30,7 +30,10 @@ from rooflab.diagnose import (
     parse_prof2_trace,
 )
 from rooflab.hw_probe import fit_silicon_parameters
-from tests.test_hw_probe import _make_synthetic_silicon_profile
+try:
+    from test_hw_probe import _make_synthetic_silicon_profile
+except ImportError:
+    from tests.test_hw_probe import _make_synthetic_silicon_profile
 
 
 def _make_p52_silicon_v2() -> dict[str, Any]:

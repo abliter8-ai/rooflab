@@ -28,6 +28,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Clamped SM clock covariate elasticity to physical log-bounds `e in [0, 1]` and separated conservative utilization-driven power-cap boost sag (where a faster arm wins despite lower SM clocks) from clock-inflated confounds.
 - **Idle P8 PCIe ASPM Power-Save False Warning (`rooflab/doctor.py`):**
   - Reports `PASS (idle P8 ASPM power-save)` for full-width `x16` PCIe Gen1 downclocking in idle P-states (`>= P5`) while preserving `WARN` on active-load Gen1 clamps and real `x4` lane-width downtraining.
+- **Hybrid AMD APU + NVIDIA dGPU & Cross-OS Probe Fixes (`rooflab/roofline_probe.py`, `rooflab/stats_gate.py`):**
+  - Skipped Linux `/sys/class/drm` probing when `detect_host_hardware` runs in Windows mode so Linux AMD sysfs never overrides Windows WDDM adapter detection.
+  - Preserved AMD APU `gpu_metrics` socket/throttle telemetry in `sample_telemetry()` on hybrid AMD APU + NVIDIA dGPU hosts without overwriting primary NVIDIA `gpu_*` fields.
 
 ---
 

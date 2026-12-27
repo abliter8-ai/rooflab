@@ -6,6 +6,8 @@ Hardware: `NVIDIA GeForce RTX 3090` (`sm_86`, `24,576 MiB` GDDR6X, driver `620.8
 Methodology Spec: [MEASUREMENT_RIGOR_V2.md](MEASUREMENT_RIGOR_V2.md)
 Raw Receipt: [results/v07_release_gate_gemma4_26b_rtx3090_330w.json](../results/v07_release_gate_gemma4_26b_rtx3090_330w.json)
 
+![rooflab v0.7.0 4-Phase Quiet-Host RTX 3090 Release Gate](../assets/figures/fig_v070_rtx3090_release_gate.png)
+
 ---
 
 ## 1. Binary & Suite Provenance (Item #10)

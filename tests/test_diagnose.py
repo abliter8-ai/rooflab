@@ -33,7 +33,10 @@ from rooflab.diagnose import (
     sample_live_host_health,
     wilson_hilferty_z,
 )
-from tests.test_hw_probe import _make_synthetic_silicon_profile
+try:
+    from test_hw_probe import _make_synthetic_silicon_profile
+except ImportError:
+    from tests.test_hw_probe import _make_synthetic_silicon_profile
 
 
 def _make_p52_silicon() -> dict[str, Any]:
